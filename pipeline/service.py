@@ -1,0 +1,166 @@
+"""Opérations unitaires de l'orchestrateur, partagées entre le run quotidien
+et les commandes Telegram : l'interface n'appelle que ce module (et le stockage)."""
+from __future__ import annotations
+
+import logging
+from datetime import date, timedelta
+from dataclasses import dataclass, field
+
+from collect import ai_fallback, ai_locate, ats, quality
+from collect.ats import Http
+from collect.tracker import CheckResult, check_company, learn_recipe
+from core import company_store as store
+from core.models import Job
+from discovery import discover_companies
+from match import filter_jobs
+
+
+@dataclass
+class Outcome:
+    result: CheckResult
+    relevant: list[Job] = field(default_factory=list)
+    ai_used: bool = False          # repli IA : offres lues par l'IA
+    ai_cost: float = 0.0
+    ai_located: bool = False       # API trouvée par la recherche IA ponctuelle
+
+
+def queries_for(cfg: dict) -> list[str]:
+    """Mots-clés transmis aux API qui savent chercher côté serveur (Workday)."""
+    return list(cfg["profile"].get("keywords") or [])
+
+
+def _upgrade_due(company: dict, res: CheckResult, retry_days: int) -> bool:
+    """Chercher une meilleure source ? Toujours s'il n'y a aucune offre (page non
+    reconnue ou refusée) ; pour une source médiocre, une fois par `retry_days`."""
+    if res.status == "error" and not res.blocked:
+        return False                     # panne passagère : on réessaie au prochain run
+    if res.status == "ok" and quality.satisfactory(res.board and res.board["type"], res.jobs):
+        return False
+    if res.status == "ok" and res.board and quality.tier(res.board["type"]) == "A" and not res.jobs:
+        return False                     # API officielle vide : sans doute aucun poste ouvert
+    if not res.jobs:
+        return True
+    last = company.get("upgrade")
+    try:
+        return not last or date.fromisoformat(last["date"]) <= date.today() - timedelta(days=retry_days)
+    except (KeyError, ValueError):
+        return True
+
+
+def evaluate(company: dict, cfg: dict, http: Http, allow_ai: bool = True,
+             allow_learn: bool = True) -> Outcome:
+    """Contrôle une entreprise de bout en bout, la QUALITÉ d'abord, le COÛT ensuite :
+
+    1. détection gratuite (API officielle, puis JSON du site, puis sitemap / liste HTML) ;
+    2. si la source est absente ou médiocre (voir collect/quality.py) :
+       a. recherche IA de l'API (palier A, payée une fois, mémorisée) ;
+       b. apprentissage par navigateur (palier B, gratuit mais lourd) ;
+       on garde la meilleure source ;
+    3. toujours rien → repli IA (palier D, payé à chaque run) ;
+    4. filtrage local."""
+    c = cfg["collect"]
+    learn = allow_learn and c["learning_enabled"]
+    use_ai = allow_ai and c["ai_locate_enabled"]
+    res = check_company(company, http, queries_for(cfg))
+    cost, located = 0.0, False
+    if _upgrade_due(company, res, c["ai_locate_retry_days"]):
+        if not (learn or use_ai):
+            res.upgradable = True        # pool parallèle : la recherche se fera en séquentiel
+        else:
+            res.upgrade = {"date": date.today().isoformat(),
+                           "from": res.board["type"] if res.board and res.jobs else None}
+            best_ats = res.board["type"] if res.board and res.jobs else None
+            if use_ai and ai_locate.due(company, c["ai_locate_retry_days"]):
+                logging.info(f"{company['name']}: source absente ou médiocre, recherche IA de l'API")
+                loc = ai_locate.locate(company["name"], company["url"], cfg, http, queries_for(cfg))
+                cost, res.ai_locate = loc.cost, ai_locate.stamp(loc)
+                if loc.board and not loc.jobs and not res.jobs:
+                    # API trouvée mais momentanément limitée : mémorisée, relevée au prochain run
+                    res.status, res.error, res.board, res.needs_ai = "error", loc.error, loc.board.to_dict(), False
+                    return Outcome(res, [], ai_cost=cost, ai_located=True)
+                if loc.board and quality.better(loc.board.ats, loc.jobs, best_ats, res.jobs):
+                    logging.info(f"{company['name']}: API {loc.board.ats} trouvée par l'IA, mémorisée")
+                    res.status, res.error, res.jobs, res.needs_ai = "ok", None, loc.jobs, False
+                    res.board, best_ats, located = loc.board.to_dict(), loc.board.ats, True
+            # jamais de navigateur sur une page qui refuse les robots
+            if learn and not res.blocked and not quality.satisfactory(best_ats, res.jobs):
+                got = learn_recipe(company, http, queries_for(cfg))
+                if got and got.jobs and quality.better(got.board["type"], got.jobs, best_ats, res.jobs):
+                    logging.info(f"{company['name']}: recette apprise par navigateur retenue")
+                    res.status, res.error, res.jobs, res.needs_ai = "ok", None, got.jobs, False
+                    res.board, res.learned, best_ats, located = got.board, True, got.board["type"], False
+            res.upgrade["to"] = best_ats
+    if res.needs_ai and allow_ai and c["ai_fallback_enabled"]:
+        logging.info(f"{company['name']}: aucune source, repli IA")
+        jobs, fb_cost, err = ai_fallback.query(company["name"], company["url"], cfg)
+        cost += fb_cost
+        if err and not jobs:
+            res.status, res.error = "error", err
+        else:
+            res.status, res.error, res.jobs = "ok", None, jobs
+        res.board = None   # pas d'API : on retentera la détection au prochain run
+        relevant = filter_jobs(jobs, cfg, prefiltered=True) if res.status == "ok" else []
+        return Outcome(res, relevant, ai_used=True, ai_cost=cost)
+    relevant = filter_jobs(res.jobs, cfg) if res.status == "ok" else []
+    for j in relevant:
+        j.company = j.company or company["name"]
+    return Outcome(res, relevant, ai_cost=cost, ai_located=located)
+
+
+def api_label(outcome_or_type) -> str:
+    """Nom lisible de la source d'offres (« API Workday », « repli IA »…)."""
+    if isinstance(outcome_or_type, Outcome):
+        res = outcome_or_type.result
+        if outcome_or_type.ai_used:
+            return "repli IA"
+        if res.board and outcome_or_type.ai_located:
+            return f"API {ats.label(res.board['type'])}, trouvée par l'IA"
+        return f"API {ats.label(res.board['type'])}" if res.board else "?"
+    return ats.label(outcome_or_type) if outcome_or_type else "—"
+
+
+def add_company(url: str, name: str | None, cfg: dict, http: Http,
+                added_by: str = "telegram") -> tuple[dict, Outcome, bool]:
+    """Crée l'entreprise, la contrôle aussitôt (aperçu) puis l'enregistre.
+    Retourne (entreprise, résultat du contrôle, créée ?) — False si déjà suivie."""
+    company = store.new_company(url, name, added_by=added_by)
+    outcome = evaluate(company, cfg, http)
+    res = outcome.result
+    store.record_check(company, res.status, res.error, len(res.jobs), len(outcome.relevant), res.board,
+                       res.ai_locate, res.upgrade)
+    _, created = store.mutate(lambda cs: store.add_company_obj(cs, company))
+    return company, outcome, created
+
+
+@dataclass
+class Suggestion:
+    name: str
+    careers_url: str | None
+    api: str | None = None        # ATS reconnu sur la page, si vérifié
+    error: str | None = None
+    reason: str | None = None     # justification donnée par l'IA
+
+
+def discover(cfg: dict, http: Http) -> tuple[list[Suggestion], float, str | None]:
+    """Découverte → vérification de chaque page carrières proposée (API reconnue ?).
+    Rien n'est ajouté : l'utilisateur choisit. Retourne (suggestions, coût, erreur)."""
+    known = {c["name"] for c in store.load_companies(cfg)}
+    known_urls = {store.normalize_url(c["url"]) for c in store.load_companies(cfg)}
+    found, cost, error = discover_companies(cfg, known)
+    out = []
+    for d in found:
+        sug = Suggestion(d["name"], d["careers_url"], reason=d.get("reason"))
+        if sug.careers_url and store.normalize_url(sug.careers_url) in known_urls:
+            continue                      # même page carrières qu'une entreprise suivie
+        if sug.careers_url:
+            try:
+                board = ats.detect(sug.careers_url, http, sug.name)
+                sug.api = ats.label(board.ats) if board else None
+            except ats.FetchError as e:
+                if e.status in (404, 410):  # adresse devinée par l'IA : écartée, l'entreprise reste
+                    logging.info(f"Découverte : page carrières inexistante pour {sug.name!r} : {sug.careers_url}")
+                    sug.careers_url = None
+                else:
+                    sug.error = str(e)
+        out.append(sug)
+    return out, cost, error

@@ -1,0 +1,92 @@
+# config.yaml — EXEMPLE neutre. Pour ta recherche, copie-le en config.local.yaml
+# (jamais versionné, lu à la place de ce fichier) et modifie la copie :
+#   cp config.yaml config.local.yaml
+# Aucune modification de code n'est nécessaire.
+
+profile:
+  keywords:                      # exemples : remplace par ton métier
+    - "data engineer"
+    - "machine learning engineer"
+    - "backend developer"
+  exclude_keywords:
+    - "internship"
+    - "student"
+    - "director"
+  experience_level: "mid"   # internship, entry, mid, senior
+  languages:
+    - "english"
+    - "french"
+
+location:
+  countries:
+    - "France"
+  cities:
+    - "Paris"
+    - "Lyon"
+  remote_ok: true
+
+companies: []
+#  - name: "Exemple (Greenhouse)"
+#    url: "https://boards.greenhouse.io/exemple"
+#  - url: "https://careers.exemple.com/jobs"   # nom déduit de l'URL
+
+# ─── Réglages par module ─────────────────────────────────────────────────────
+# Toutes les valeurs par défaut sont dans core/config.py (DEFAULTS) : ne garde ici
+# que ce que tu veux changer. Une clé inconnue arrête le programme avec un message.
+
+discovery:                       # 1. trouver de nouvelles entreprises (/discover, jamais automatique)
+  max_new: 5                     # entreprises proposées par demande
+  max_budget_usd: 0.30           # budget IA d'une demande
+
+collect:                         # 2. récupérer les offres
+  # Apprentissage par navigateur (node + playwright) : pour une page dont l'API
+  # n'est pas reconnue, la page est ouverte UNE fois dans Chromium pour repérer la
+  # requête qui charge les offres ; cette « recette » est ensuite rejouée sans
+  # navigateur à chaque run. Passe avant le repli IA (gratuit).
+  learning_enabled: true
+  # Recherche IA PONCTUELLE de l'API (claude -p + WebSearch) : pour une page dont
+  # aucune API n'est reconnue, l'IA cherche UNE fois l'adresse du tableau d'offres
+  # chez l'ATS (Workday, Greenhouse…). Vérifiée par nos connecteurs puis mémorisée :
+  # les runs suivants sont gratuits. Re-tentée après ai_locate_retry_days si rien trouvé.
+  ai_locate_enabled: true
+  ai_locate_budget_usd: 0.15
+  ai_locate_retry_days: 30
+  # Repli IA (claude -p) pour les pages dont aucune API n'est reconnue, À CHAQUE RUN.
+  # false = ces pages sont simplement signalées « non supportées ».
+  ai_fallback_enabled: true
+  ai_fallback_budget_usd: 0.25
+  network:                       # politesse réseau (défauts raisonnables)
+    timeout_seconds: 40
+    min_interval_seconds: 0.3    # pause entre deux requêtes vers un même site
+    slow_domains:                # sites protégés par un limiteur : pause plus longue
+      myworkdayjobs.com: 2.0
+      myworkdaysite.com: 2.0
+  # Plafond d'offres récupérées par ATS (défaut : celui du connecteur), ex. :
+  # max_jobs: {workday: 200, phenom: 1000}
+
+match:                           # 3. adéquation avec le profil
+  # Pertinence minimale (0-1). Score d'une offre = meilleur mot-clé, en fraction de ses
+  # mots trouvés dans le TITRE (« cloud security engineer » vs « Cloud Security
+  # Project Manager » = 0.67) ; à défaut, 0.6 × cette fraction dans la description.
+  # 1 = phrase exacte ; 0.6 = ~2 mots sur 3 ou description ; 0 = tout passe
+  # (après filtres lieu et exclusions).
+  strictness: 0.6
+  keep_unknown_location: true    # offre sans lieu : gardée (true) ou écartée (false)
+
+pipeline:                        # orchestration et notification Telegram
+  max_workers: 8                 # entreprises contrôlées en parallèle
+  max_results_per_source: 5      # nouvelles offres notifiées par entreprise
+  max_results_per_run: 30        # nouvelles offres notifiées par run
+  # Plafond de dépense IA du run entier : une fois atteint, les appels restants
+  # sont reportés au lendemain. Protège aussi d'un futur modèle plus cher.
+  max_budget_usd_run: 2.00
+
+ai:                              # appel à claude -p (découverte, repli IA)
+  # claude_bin: /chemin/vers/claude   # si la commande n'est pas dans le PATH (cron)
+  timeout_seconds: 240
+  # Alias : le CLI claude les associe à la dernière version de chaque gamme (le
+  # garder à jour : `claude update`). Le modèle réel est affiché dans Telegram.
+  # Pour figer une version, mettre un ID exact (ex: "claude-haiku-5-5").
+  model: "haiku"
+  fallback_model: "sonnet"
+  effort: "medium"               # réflexion : low, medium, high (plus haut = plus de tokens)

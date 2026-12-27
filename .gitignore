@@ -1,0 +1,9 @@
+.env
+data/
+logs/
+__pycache__/
+*.pyc
+benchmark/latest.json
+benchmark/learn_latest.json
+benchmark/latest_*.json
+config.local.yaml

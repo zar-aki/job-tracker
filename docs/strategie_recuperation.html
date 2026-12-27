@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Récupération des offres : ordre des tentatives</title>
+<style>
+:root{--free:#1f7a4d;--net:#2b6cb0;--cpu:#b7791f;--ai1:#c05621;--ai2:#c53030;--ink:#1a202c;--mute:#5a6475;--line:#e2e8f0}
+body{font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--ink);max-width:980px;margin:32px auto;padding:0 20px;background:#fafbfc}
+h1{font-size:24px;margin:0 0 4px}.sub{color:var(--mute);margin:0 0 22px}
+.legend{display:flex;flex-wrap:wrap;gap:14px;margin:0 0 22px;font-size:13px}.legend span{display:flex;align-items:center;gap:6px}
+.dot{width:12px;height:12px;border-radius:3px;display:inline-block}
+.phase{margin:22px 0 8px;font-weight:700;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:var(--mute)}
+.step{display:grid;grid-template-columns:44px 1fr 210px;gap:14px;align-items:start;background:#fff;border:1px solid var(--line);border-left:6px solid var(--c);border-radius:8px;padding:12px 14px;margin:0 0 6px}
+.n{font-weight:800;font-size:20px;color:var(--c);text-align:center}
+.t{font-weight:650}.d{color:var(--mute);font-size:13.5px;margin-top:2px}
+.cost{font-size:13px;text-align:right}.cost b{display:block;color:var(--c);font-size:14px}
+.arrow{text-align:center;color:#a0aec0;font-size:13px;margin:2px 0 6px}
+.note{background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin-top:26px}
+.note h2{font-size:16px;margin:0 0 8px}.note li{margin:4px 0}
+.ok{color:var(--free);font-weight:700}.warn{color:var(--cpu);font-weight:700}
+.tier{display:inline-block;font-weight:800;font-size:12px;border-radius:4px;padding:1px 7px;margin-right:6px;color:#fff;background:#4a5568}
+.tA{background:#1f7a4d}.tB{background:#2b6cb0}.tC{background:#b7791f}.tD{background:#c53030}
+.gate{background:#fff8e6;border:1px dashed #d69e2e;border-radius:8px;padding:10px 14px;margin:10px 0;font-size:13.5px}
+</style></head><body>
+<h1>Récupération des offres : la qualité d'abord, le coût ensuite</h1>
+<p class="sub">Pour chaque entreprise suivie. Les sources sont classées en paliers de qualité ; dans un même palier, la moins coûteuse est tentée en premier. La détection n'est faite qu'une fois : ensuite, le bot interroge chaque jour la source mémorisée (étape 0).</p>
+<div class="legend">
+<span><span class="tier tA">A</span>API officielle d'un ATS : liste complète, lieu, date</span>
+<span><span class="tier tB">B</span>JSON du site : structuré, parfois partiel</span>
+<span><span class="tier tC">C</span>reconstruit : titres, lieu souvent absent</span>
+<span><span class="tier tD">D</span>lu par l'IA : partiel, non vérifiable</span>
+</div>
+<div class="legend">
+<span><i class="dot" style="background:var(--free)"></i>gratuit, 0 à 1 requête</span>
+<span><i class="dot" style="background:var(--net)"></i>gratuit, plusieurs requêtes</span>
+<span><i class="dot" style="background:var(--cpu)"></i>gratuit mais lourd (navigateur)</span>
+<span><i class="dot" style="background:var(--ai1)"></i>IA, payée une fois</span>
+<span><i class="dot" style="background:var(--ai2)"></i>IA, payée à chaque run</span>
+</div>
+
+<div class="phase">Chaque jour</div>
+<div class="step" style="--c:var(--free)"><div class="n">0</div><div><div class="t">Source mémorisée</div><div class="d">Interrogée directement. En cas d'erreur passagère (429, 5xx), on réessaie au run suivant ; en cas d'erreur durable (404), on relance la détection.</div></div><div class="cost"><b>Gratuit</b>1 à quelques requêtes</div></div>
+<div class="arrow">pas de source mémorisée ↓ détection (une fois)</div>
+
+<div class="phase"><span class="tier tA">A</span>API officielle, gratuite</div>
+<div class="step" style="--c:var(--free)"><div class="n">1</div><div><div class="t">Motif de l'adresse</div><div class="d">boards.greenhouse.io/x, x.wd3.myworkdayjobs.com/… : plus de 40 ATS reconnus à l'adresse seule.</div></div><div class="cost"><b>Gratuit</b>0 requête (+1 de vérification)</div></div>
+<div class="step" style="--c:var(--free)"><div class="n">2</div><div><div class="t">Page carrières</div><div class="d">Redirection finale, liens, iframes et scripts d'un ATS connu, signatures (SuccessFactors, Phenom…).</div></div><div class="cost"><b>Gratuit</b>1 requête</div></div>
+<div class="step" style="--c:var(--free)"><div class="n">3</div><div><div class="t">Liens « voir les offres »</div><div class="d">Jusqu'à 3 pages du même site, même analyse.</div></div><div class="cost"><b>Gratuit</b>≤ 3 requêtes</div></div>
+<div class="step" style="--c:var(--net)"><div class="n">4</div><div><div class="t">Sous-domaine carrières officiel</div><div class="d">jobs., careers., emplois., recrutement., talent., join. du domaine ; retenu seulement s'il mène à un ATS.</div></div><div class="cost"><b>Gratuit</b>≤ 6 requêtes</div></div>
+<div class="step" style="--c:var(--net)"><div class="n">5</div><div><div class="t">Sondes par nom de l'entreprise</div><div class="d">Une dizaine d'ATS, puis tenant <b>Workday</b> (robots.txt public, raison sociale vérifiée), puis Eightfold.</div></div><div class="cost"><b>Gratuit</b>10 à 60 requêtes</div></div>
+<div class="phase"><span class="tier tB">B</span>JSON du site, gratuit</div>
+<div class="step" style="--c:var(--free)"><div class="n">6</div><div><div class="t">JSON-LD et JSON embarqué</div><div class="d">Offres décrites dans les pages déjà lues (JobPosting, __NEXT_DATA__…).</div></div><div class="cost"><b>Gratuit</b>0 requête</div></div>
+<div class="phase"><span class="tier tC">C</span>Reconstruit, gratuit</div>
+<div class="step" style="--c:var(--free)"><div class="n">7</div><div><div class="t">Sitemap du site</div><div class="d">Toutes les fiches listées ; le titre est déduit de l'adresse, et les fiches qui contiennent un mot recherché sont ouvertes pour obtenir le titre et le lieu.</div></div><div class="cost"><b>Gratuit</b>1 à quelques requêtes</div></div>
+<div class="step" style="--c:var(--free)"><div class="n">8</div><div><div class="t">Liste HTML</div><div class="d">Au moins 5 liens de fiches de même forme ; premières pages seulement.</div></div><div class="cost"><b>Gratuit</b>0 requête (+ pages suivantes)</div></div>
+
+<div class="gate"><b>Contrôle qualité.</b> La source est <b>satisfaisante</b> si elle est de palier A, ou de palier B avec le lieu d'au moins la moitié des offres : on s'arrête là, sans dépense. Sinon (rien trouvé, palier C, ou palier B sans lieu), on cherche une meilleure source et l'on garde la meilleure des deux. Cette recherche est faite au plus une fois tous les 30 jours.</div>
+
+<div class="phase">Recherche d'une meilleure source</div>
+<div class="step" style="--c:var(--ai1)"><div class="n">9</div><div><div class="t"><span class="tier tA">A</span>Recherche IA de l'API</div><div class="d">L'IA cherche l'adresse du tableau chez l'ATS ; nos connecteurs la vérifient, puis elle est mémorisée. Les runs suivants repassent par l'étape 0, gratuite. C'est la seule étape tentée quand la page refuse les robots.</div></div><div class="cost"><b>≈ 0,08 $, une fois</b>plafond 0,15 $</div></div>
+<div class="step" style="--c:var(--cpu)"><div class="n">10</div><div><div class="t"><span class="tier tB">B</span>Apprentissage par navigateur</div><div class="d">Si l'étape 9 n'a rien donné de satisfaisant : Chromium ouvre la page une fois et repère la requête qui charge les offres, ensuite rejouée sans navigateur. Jamais sur une page qui refuse les robots.</div></div><div class="cost"><b>Gratuit</b>30 à 120 s de calcul, une fois</div></div>
+<div class="arrow">toujours aucune offre ↓</div>
+<div class="phase"><span class="tier tD">D</span>Dernier recours</div>
+<div class="step" style="--c:var(--ai2)"><div class="n">11</div><div><div class="t">Repli IA : lecture de la page</div><div class="d">L'IA lit la page et renvoie les offres pertinentes. Rien n'est mémorisé : l'opération se répète à chaque run.</div></div><div class="cost"><b>≤ 0,25 $ par run</b>par entreprise</div></div>
+
+<div class="note"><h2>Comment l'ordre est choisi</h2><ul>
+<li><span class="ok">La qualité d'abord :</span> toutes les sources A gratuites passent avant le JSON du site (B), qui passe avant les sources reconstruites (C). L'IA payée à chaque run (D) reste le dernier recours.</li>
+<li><span class="ok">Le coût ensuite, à qualité égale :</span> dans le palier A, l'adresse et la page (0 à 4 requêtes) passent avant le sous-domaine officiel (≤ 6), qui passe avant les sondes (10 à 60). Dans le palier C, le sitemap passe avant la liste HTML : il couvre toutes les offres, pas seulement les premières pages.</li>
+<li><span class="warn">Pourquoi l'IA (9) passe avant le navigateur (10) :</span> elle vise une API officielle (A), alors que le navigateur ne donne au mieux qu'un JSON du site (B). La qualité prime, et le coût reste faible : quelques centimes, une fois par entreprise, et seulement quand aucune source gratuite satisfaisante n'existe. Une source B satisfaisante (Shopify : 123 offres, toutes avec le lieu) ne déclenche aucune dépense.</li>
+<li>Pour tout couper, mets <code>collect.ai_locate_enabled: false</code> dans config.yaml : le navigateur prend alors directement le relais.</li>
+</ul></div>
+</body></html>

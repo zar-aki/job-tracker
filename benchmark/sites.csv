@@ -1,0 +1,237 @@
+name,country,size,url
+Stripe,US,L,https://stripe.com/jobs
+Airbnb,US,L,https://careers.airbnb.com/
+Netflix,US,L,https://jobs.netflix.com/
+Microsoft,US,L,https://careers.microsoft.com/
+Google,US,L,https://careers.google.com/
+Apple,US,L,https://jobs.apple.com/
+Amazon,US,L,https://www.amazon.jobs/
+Meta,US,L,https://www.metacareers.com/
+NVIDIA,US,L,https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite
+Tesla,US,L,https://www.tesla.com/careers
+SpaceX,US,L,https://www.spacex.com/careers
+Boeing,US,L,https://jobs.boeing.com/
+Lockheed Martin,US,L,https://www.lockheedmartinjobs.com/
+GE Vernova,US,L,https://careers.gevernova.com/
+Westinghouse,US,L,https://careers.westinghousenuclear.com/
+Constellation Energy,US,L,https://jobs.constellationenergy.com/
+Duke Energy,US,L,https://www.duke-energy.com/our-company/careers
+Southern Company,US,L,https://southerncompany.jobs/
+Bechtel,US,L,https://jobs.bechtel.com/
+Fluor,US,L,https://www.fluor.com/careers
+Jacobs,US,L,https://careers.jacobs.com/
+AECOM,US,L,https://aecom.jobs/
+Honeywell,US,L,https://careers.honeywell.com/
+3M,US,L,https://www.3m.com/3M/en_US/careers-us/
+Caterpillar,US,L,https://careers.caterpillar.com/
+Intel,US,L,https://jobs.intel.com/
+IBM,US,L,https://www.ibm.com/careers
+Oracle,US,L,https://careers.oracle.com/
+Salesforce,US,L,https://careers.salesforce.com/
+Adobe,US,L,https://careers.adobe.com/
+Walmart,US,L,https://careers.walmart.com/
+JPMorgan Chase,US,L,https://careers.jpmorgan.com/
+Pfizer,US,L,https://www.pfizer.com/about/careers
+Johnson & Johnson,US,L,https://www.careers.jnj.com/
+Cisco,US,L,https://jobs.cisco.com/
+Dell,US,L,https://jobs.dell.com/
+Disney,US,L,https://jobs.disneycareers.com/
+Nike,US,L,https://jobs.nike.com/
+Ford,US,L,https://corporate.ford.com/careers.html
+General Motors,US,L,https://search-careers.gm.com/
+Northrop Grumman,US,L,https://www.northropgrumman.com/careers
+RTX,US,L,https://careers.rtx.com/
+Chevron,US,L,https://careers.chevron.com/
+Anthropic,US,M,https://www.anthropic.com/careers
+OpenAI,US,M,https://openai.com/careers
+Databricks,US,M,https://www.databricks.com/company/careers
+Figma,US,M,https://www.figma.com/careers/
+Notion,US,M,https://www.notion.com/careers
+Ramp,US,M,https://ramp.com/careers
+Plaid,US,M,https://plaid.com/careers/
+Palantir,US,M,https://www.palantir.com/careers/
+Discord,US,M,https://discord.com/careers
+Reddit,US,M,https://www.redditinc.com/careers
+Cloudflare,US,M,https://www.cloudflare.com/careers/jobs/
+Datadog,US,M,https://careers.datadoghq.com/
+Snowflake,US,M,https://careers.snowflake.com/
+Robinhood,US,M,https://careers.robinhood.com/
+Coinbase,US,M,https://www.coinbase.com/careers
+DoorDash,US,M,https://careersatdoordash.com/
+Instacart,US,M,https://instacart.careers/
+Lyft,US,M,https://www.lyft.com/careers
+Pinterest,US,M,https://www.pinterestcareers.com/
+Dropbox,US,M,https://jobs.dropbox.com/
+Twilio,US,M,https://www.twilio.com/en-us/company/jobs
+GitLab,US,M,https://about.gitlab.com/jobs/
+Asana,US,M,https://asana.com/jobs
+Airtable,US,M,https://airtable.com/careers
+Brex,US,M,https://www.brex.com/careers
+Scale AI,US,M,https://scale.com/careers
+Anduril,US,M,https://www.anduril.com/careers/
+Rivian,US,M,https://careers.rivian.com/
+Duolingo,US,M,https://careers.duolingo.com/
+Vercel,US,M,https://vercel.com/careers
+Zapier,US,M,https://zapier.com/jobs
+Gusto,US,M,https://gusto.com/about/careers
+Chime,US,M,https://careers.chime.com/
+Samsara,US,M,https://www.samsara.com/company/careers
+Toast,US,M,https://careers.toasttab.com/
+BWX Technologies,US,M,https://www.bwxt.com/careers
+Holtec,US,M,https://holtecinternational.com/careers/
+Idaho National Laboratory,US,M,https://inl.gov/careers/
+Oak Ridge National Laboratory,US,M,https://jobs.ornl.gov/
+Argonne National Laboratory,US,M,https://www.anl.gov/hr/careers
+TerraPower,US,M,https://www.terrapower.com/careers/
+X-energy,US,M,https://x-energy.com/careers
+Kairos Power,US,S,https://kairospower.com/careers/
+Oklo,US,S,https://oklo.com/careers
+Commonwealth Fusion Systems,US,M,https://cfs.energy/careers
+Helion,US,S,https://www.helionenergy.com/careers/
+Radiant,US,S,https://www.radiantnuclear.com/careers
+Linear,US,S,https://linear.app/careers
+Replit,US,S,https://replit.com/careers
+Perplexity,US,S,https://www.perplexity.ai/hub/careers
+Mercury,US,S,https://mercury.com/jobs
+Retool,US,S,https://retool.com/careers
+Supabase,US,S,https://supabase.com/careers
+PostHog,US,S,https://posthog.com/careers
+Modal,US,S,https://modal.com/careers
+Hugging Face,US,S,https://apply.workable.com/huggingface/
+Sourcegraph,US,S,https://sourcegraph.com/jobs
+Railway,US,S,https://railway.com/careers
+Fly.io,US,S,https://fly.io/jobs/
+Shopify,CA,L,https://www.shopify.com/careers
+RBC,CA,L,https://jobs.rbc.com/
+TD Bank,CA,L,https://jobs.td.com/
+Scotiabank,CA,L,https://jobs.scotiabank.com/
+BMO,CA,L,https://jobs.bmo.com/
+CIBC,CA,L,https://www.cibc.com/en/about-cibc/careers.html
+Bell,CA,L,https://jobs.bell.ca/
+Telus,CA,L,https://careers.telus.com/
+Rogers,CA,L,https://jobs.rogers.com/
+CN Rail,CA,L,https://www.cn.ca/en/careers/
+Air Canada,CA,L,https://careers.aircanada.com/
+Bombardier,CA,L,https://bombardier.com/en/careers
+CAE,CA,L,https://www.cae.com/careers/
+AtkinsRealis,CA,L,https://careers.atkinsrealis.com/
+WSP,CA,L,https://www.wsp.com/en-ca/careers
+Stantec,CA,L,https://www.stantec.com/en/careers
+Hatch,CA,L,https://www.hatch.com/Careers
+Aecon,CA,L,https://www.aecon.com/careers
+Ontario Power Generation,CA,L,https://jobs.opg.com/
+Bruce Power,CA,L,https://www.brucepower.com/careers/
+Hydro One,CA,L,https://www.hydroone.com/careers
+Hydro-Quebec,CA,L,https://www.hydroquebec.com/emplois/
+Cameco,CA,L,https://www.cameco.com/careers
+Nutrien,CA,L,https://www.nutrien.com/careers
+Suncor,CA,L,https://www.suncor.com/en-ca/careers
+Enbridge,CA,L,https://www.enbridge.com/work-with-enbridge/careers
+TC Energy,CA,L,https://www.tcenergy.com/careers/
+Manulife,CA,L,https://careers.manulife.com/
+Sun Life,CA,L,https://www.sunlife.com/en/careers/
+Loblaw,CA,L,https://careers.loblaw.ca/
+Canadian Tire,CA,L,https://corp.canadiantire.ca/careers
+Magna,CA,L,https://www.magna.com/company/careers
+CGI,CA,L,https://www.cgi.com/en/careers
+OpenText,CA,L,https://careers.opentext.com/
+Lululemon,CA,L,https://corporate.lululemon.com/careers
+Desjardins,CA,L,https://www.desjardins.com/carrieres/
+Thomson Reuters,CA,L,https://careers.thomsonreuters.com/
+Kinectrics,CA,M,https://careers.kinectrics.com/
+Canadian Nuclear Laboratories,CA,M,https://www.cnl.ca/careers/
+BWXT Canada,CA,M,https://www.bwxt.com/bwxt-canada/careers
+Laurentis Energy Partners,CA,M,https://www.laurentisenergy.com/careers/
+Calian,CA,M,https://www.calian.com/careers/
+Black & McDonald,CA,M,https://blackandmcdonald.com/careers/
+Wealthsimple,CA,M,https://www.wealthsimple.com/en-ca/careers
+1Password,CA,M,https://1password.com/careers
+Cohere,CA,M,https://cohere.com/careers
+Clio,CA,M,https://www.clio.com/about/careers/
+Hootsuite,CA,M,https://careers.hootsuite.com/
+Lightspeed,CA,M,https://www.lightspeedhq.com/careers/
+Kinaxis,CA,M,https://www.kinaxis.com/en/careers
+D2L,CA,M,https://www.d2l.com/careers/
+ApplyBoard,CA,M,https://www.applyboard.com/careers
+Jobber,CA,M,https://getjobber.com/about/careers/
+AbCellera,CA,M,https://www.abcellera.com/careers
+Ada,CA,S,https://www.ada.cx/careers
+Koho,CA,S,https://www.koho.ca/careers/
+Neo Financial,CA,S,https://www.neofinancial.com/careers
+Xanadu,CA,S,https://xanadu.ai/careers
+Waabi,CA,S,https://waabi.ai/careers/
+Terrestrial Energy,CA,S,https://www.terrestrialenergy.com/careers
+General Fusion,CA,S,https://generalfusion.com/careers/
+Nuclear Promise X,CA,S,https://www.npxinnovation.ca/careers
+Trulioo,CA,S,https://www.trulioo.com/company/careers
+Thinkific,CA,S,https://www.thinkific.com/careers/
+Sanctuary AI,CA,S,https://www.sanctuary.ai/careers
+Vidyard,CA,S,https://www.vidyard.com/careers/
+EDF,FR,L,https://www.edf.fr/edf-recrute
+Framatome,FR,L,https://www.framatome.com/fr/carrieres/
+Orano,FR,L,https://www.orano.group/fr/carrieres
+CEA,FR,L,https://www.emploi.cea.fr/
+TotalEnergies,FR,L,https://careers.totalenergies.com/
+Engie,FR,L,https://jobs.engie.com/
+Airbus,FR,L,https://www.airbus.com/en/careers
+Safran,FR,L,https://www.safran-group.com/fr/emplois
+Thales,FR,L,https://careers.thalesgroup.com/
+Dassault Systemes,FR,L,https://www.3ds.com/careers
+Capgemini,FR,L,https://www.capgemini.com/fr-fr/carrieres/
+Sopra Steria,FR,L,https://www.soprasteria.fr/carrieres
+L'Oreal,FR,L,https://careers.loreal.com/
+LVMH,FR,L,https://www.lvmh.com/en/join-us
+Sanofi,FR,L,https://www.sanofi.com/fr/carrieres
+Renault,FR,L,https://www.renaultgroup.com/talents/
+Michelin,FR,L,https://recrutement.michelin.fr/
+Saint-Gobain,FR,L,https://joinus.saint-gobain.com/
+Schneider Electric,FR,L,https://www.se.com/fr/fr/about-us/careers/
+Alstom,FR,L,https://jobsearch.alstom.com/
+Vinci,FR,L,https://www.vinci.com/emploi
+Veolia,FR,L,https://jobs.veolia.com/
+Orange,FR,L,https://orange.jobs/
+BNP Paribas,FR,L,https://group.bnpparibas/emploi-carriere
+Societe Generale,FR,L,https://careers.societegenerale.com/
+AXA,FR,L,https://recrutement.axa.fr/
+Carrefour,FR,L,https://recrute.carrefour.fr/
+Decathlon,FR,L,https://recrutement.decathlon.fr/
+SNCF,FR,L,https://www.emploi.sncf.com/
+Air France,FR,L,https://recrutement.airfrance.com/
+Naval Group,FR,L,https://www.naval-group.com/fr/carrieres
+Technip Energies,FR,L,https://www.ten.com/careers
+Ubisoft,FR,L,https://www.ubisoft.com/en-us/company/careers
+Danone,FR,L,https://careers.danone.com/
+Air Liquide,FR,L,https://www.airliquide.com/fr/carrieres
+Andra,FR,M,https://www.andra.fr/recrutement
+ITER Organization,FR,M,https://www.iter.org/jobs
+Criteo,FR,M,https://careers.criteo.com/
+OVHcloud,FR,M,https://careers.ovhcloud.com/
+Doctolib,FR,M,https://careers.doctolib.com/
+BlaBlaCar,FR,M,https://www.blablacar.com/careers
+Back Market,FR,M,https://jobs.backmarket.com/
+Contentsquare,FR,M,https://contentsquare.com/careers/
+Mirakl,FR,M,https://www.mirakl.com/careers
+Deezer,FR,M,https://www.deezerjobs.com/
+Dataiku,FR,M,https://www.dataiku.com/careers/
+Algolia,FR,M,https://www.algolia.com/careers/
+ManoMano,FR,M,https://careers.manomano.jobs/
+Qonto,FR,M,https://qonto.com/en/careers
+Alan,FR,M,https://alan.com/careers
+Payfit,FR,M,https://payfit.com/fr/carrieres/
+Ledger,FR,M,https://www.ledger.com/join-us
+Scaleway,FR,M,https://www.scaleway.com/en/careers/
+Aircall,FR,M,https://aircall.io/careers/
+Exotec,FR,M,https://www.exotec.com/careers/
+Mistral AI,FR,S,https://mistral.ai/careers
+Pennylane,FR,S,https://www.pennylane.com/fr/carrieres
+Spendesk,FR,S,https://www.spendesk.com/careers/
+Malt,FR,S,https://www.malt.fr/careers
+Shift Technology,FR,S,https://www.shift-technology.com/careers
+Pigment,FR,S,https://www.pigment.com/careers
+Owkin,FR,S,https://owkin.com/careers
+Pasqal,FR,S,https://www.pasqal.com/careers/
+Alice & Bob,FR,S,https://alice-bob.com/careers/
+Agicap,FR,S,https://agicap.com/fr/carrieres/
+360Learning,FR,S,https://careers.360learning.com/
+Swile,FR,S,https://www.swile.co/careers
+Photoroom,FR,S,https://www.photoroom.com/company/careers

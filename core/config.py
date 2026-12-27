@@ -1,0 +1,167 @@
+"""Configuration centralisée (config.yaml), découpée par module.
+
+Toutes les valeurs par défaut sont ici (`DEFAULTS`) : config.yaml ne contient
+que ce que l'on veut changer. Au chargement, le fichier est fusionné avec les
+défauts et vérifié — une clé inconnue ou un type invalide arrête le programme
+avec un message clair plutôt que d'être ignoré en silence. L'ancien format (une
+section `settings` à plat) est encore accepté et converti, avec un avertissement.
+
+Sections : `profile`, `location` (ce que tu cherches), `companies` (liste de
+départ), puis une section par module : `discovery`, `collect`, `match`,
+`pipeline`, `ai` (appel à claude -p, partagé par discovery et collect)."""
+from __future__ import annotations
+
+import copy
+import logging
+import os
+
+import yaml
+
+from core import ROOT
+
+CONFIG_PATH = os.path.join(ROOT, "config.yaml")
+# Config personnelle (profil, zone…), jamais versionnée : lue à la place de config.yaml
+# si elle existe. config.yaml n'est qu'un exemple neutre.
+LOCAL_CONFIG_PATH = os.path.join(ROOT, "config.local.yaml")
+
+DEFAULTS: dict = {
+    "profile": {"keywords": [], "exclude_keywords": [], "experience_level": "", "languages": []},
+    "location": {"countries": [], "cities": [], "remote_ok": False},
+    "companies": [],
+    # Module 1 — découverte (/discover dans Telegram, jamais automatique)
+    "discovery": {
+        "max_new": 5,                  # entreprises proposées par demande
+        "max_budget_usd": 0.30,        # budget IA d'une demande
+        # Angles de recherche, un par jour en rotation (défaut : discovery/ai_search.py)
+        "angles": [],
+    },
+    # Module 2 — récupération des offres
+    "collect": {
+        "learning_enabled": True,      # apprentissage par navigateur (node + playwright), gratuit
+        # Recherche IA ponctuelle de l'API (adresse du tableau chez l'ATS), mémorisée :
+        # une fois par entreprise, re-tentée après ai_locate_retry_days si rien trouvé
+        "ai_locate_enabled": True,
+        "ai_locate_budget_usd": 0.15,
+        "ai_locate_retry_days": 30,
+        "ai_fallback_enabled": True,   # repli IA quand aucune API n'est reconnue (à chaque run)
+        "ai_fallback_budget_usd": 0.25,
+        "network": {
+            "timeout_seconds": 40,
+            "retries": 1,              # nouvel essai après une erreur réseau ou 5xx
+            "retries_429": 2,          # essais supplémentaires sur « trop de requêtes »
+            "max_retry_after_seconds": 20,   # Retry-After plus long : abandon pour ce run
+            "min_interval_seconds": 0.3,     # pause entre deux requêtes vers un même site
+            "slow_domains": {"myworkdayjobs.com": 2.0, "myworkdaysite.com": 2.0},
+        },
+        "learning": {
+            "capture_timeout_seconds": 45,
+        },
+        # Plafond d'offres récupérées par ATS, ex. {workday: 200} (défaut : celui du connecteur)
+        "max_jobs": {},
+    },
+    # Module 3 — adéquation avec le profil
+    "match": {
+        # Pertinence minimale (0-1). Score = meilleur mot-clé, en fraction de ses mots
+        # trouvés dans le TITRE ; à défaut 0.6 × cette fraction dans la description.
+        "strictness": 0.6,
+        "keep_unknown_location": True,   # offre sans lieu : gardée (true) ou écartée
+    },
+    # Orchestration et notification
+    "pipeline": {
+        "max_workers": 8,              # entreprises contrôlées en parallèle
+        "max_results_per_source": 5,   # nouvelles offres notifiées par entreprise
+        "max_results_per_run": 30,     # nouvelles offres notifiées par run
+        # Plafond de dépense IA du run entier : une fois atteint, les appels restants
+        # sont reportés au lendemain (protège aussi d'un futur modèle plus cher)
+        "max_budget_usd_run": 2.00,
+    },
+    # Appel à l'IA (claude -p), partagé par discovery et collect
+    "ai": {
+        "claude_bin": None,            # chemin de la commande ; défaut : trouvée dans le PATH
+        "timeout_seconds": 240,
+        # Alias : le CLI claude les associe à la dernière version de chaque gamme
+        # (`claude update` pour suivre) ; le modèle réel est affiché dans Telegram.
+        # Un ID exact (ex. "claude-haiku-5-5") fige la version.
+        "model": "haiku",
+        "fallback_model": "sonnet",
+        "effort": "medium",            # réflexion : low, medium, high (plus haut = plus de tokens)
+    },
+}
+
+# Ancien format `settings:` à plat → nouvel emplacement.
+LEGACY = {
+    "max_results_per_source": ("pipeline", "max_results_per_source"),
+    "max_results_per_run": ("pipeline", "max_results_per_run"),
+    "max_workers": ("pipeline", "max_workers"),
+    "claude_timeout_seconds": ("ai", "timeout_seconds"),
+    "claude_model": ("ai", "model"),
+    "claude_fallback_model": ("ai", "fallback_model"),
+    "claude_effort": ("ai", "effort"),
+    "max_budget_usd_run": ("pipeline", "max_budget_usd_run"),
+    "match_strictness": ("match", "strictness"),
+    "keep_unknown_location": ("match", "keep_unknown_location"),
+    "learning_enabled": ("collect", "learning_enabled"),
+    "ai_fallback_enabled": ("collect", "ai_fallback_enabled"),
+    "max_budget_usd_ai_fallback": ("collect", "ai_fallback_budget_usd"),
+    "discovery_max_new": ("discovery", "max_new"),
+    "max_budget_usd_discovery": ("discovery", "max_budget_usd"),
+}
+
+# Sections au contenu libre (pas de vérification clé par clé).
+_FREE = {"companies", "collect.max_jobs", "collect.network.slow_domains", "discovery.angles"}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def load_config(path: str | None = None) -> dict:
+    if path is None:
+        path = LOCAL_CONFIG_PATH if os.path.exists(LOCAL_CONFIG_PATH) else CONFIG_PATH
+    with open(path) as f:
+        return build(yaml.safe_load(f) or {})
+
+
+def build(raw: dict) -> dict:
+    """Fichier brut → configuration complète et vérifiée."""
+    raw = copy.deepcopy(raw or {})
+    legacy = raw.pop("settings", None)
+    if legacy:
+        logging.warning("config.yaml : la section `settings` est obsolète, voir README (Configuration)")
+        for key, value in legacy.items():
+            if key not in LEGACY:
+                raise ConfigError(f"config.yaml : réglage inconnu `settings.{key}`")
+            section, name = LEGACY[key]
+            raw.setdefault(section, {}).setdefault(name, value)
+    return _merge(DEFAULTS, raw, "")
+
+
+def _merge(default, value, path: str):
+    if path.strip(".") in _FREE:
+        if value is None:
+            return copy.deepcopy(default)
+        if not isinstance(value, type(default)):
+            raise ConfigError(f"config.yaml : `{path.strip('.')}` doit être un(e) {type(default).__name__}")
+        return copy.deepcopy(value) if not isinstance(default, dict) else {**default, **value}
+    if isinstance(default, dict):
+        if value is None:
+            value = {}
+        if not isinstance(value, dict):
+            raise ConfigError(f"config.yaml : `{path.strip('.')}` doit être une section")
+        unknown = set(value) - set(default)
+        if unknown:
+            raise ConfigError(f"config.yaml : réglage inconnu `{path}{sorted(unknown)[0]}`"
+                              f" (attendus : {', '.join(default)})".replace("``", "`"))
+        return {k: _merge(d, value.get(k, d), f"{path}{k}.") for k, d in default.items()}
+    if default is None or value is None:
+        return value
+    if isinstance(default, bool) or isinstance(value, bool):
+        ok = isinstance(value, bool) and isinstance(default, bool)
+    elif isinstance(default, (int, float)):
+        ok = isinstance(value, (int, float))
+    else:
+        ok = isinstance(value, type(default))
+    if not ok:
+        raise ConfigError(f"config.yaml : `{path.strip('.')}` = {value!r} : "
+                          f"{type(default).__name__} attendu")
+    return value

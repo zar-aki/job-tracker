@@ -1,1 +1,309 @@
-# job-tracker
+# Job Tracker Bot
+
+Suit une **liste d'entreprises** (URL de leur page carrières) et t'envoie sur
+Telegram les nouvelles offres correspondant à ton profil. Pour chaque page, le
+bot **identifie automatiquement l'API de l'ATS** qui la propulse (Greenhouse,
+Lever, Workday…) et l'interroge directement : rapide, gratuit, fiable. L'IA
+(`claude -p`) n'est qu'un **repli** pour les pages dont aucune API n'est reconnue.
+
+## Architecture
+
+Le projet est découpé en quatre modules métier, un socle commun et un
+orchestrateur. Les modules ne s'importent pas entre eux : ils échangent des
+objets du socle (`Job`, entreprise suivie, config) et seul `pipeline/` les enchaîne.
+
+```
+core/          socle : modèle Job, config.yaml, liste d'entreprises, offres déjà vues, appel claude -p
+discovery/  1. trouver de nouvelles entreprises → suggestions {name, careers_url}
+collect/    2. récupérer les offres d'une page carrières → liste de Job
+               ats/ (détection d'API + connecteurs), tracker, repli navigateur (learn/), repli IA
+match/      3. garder les offres adaptées au profil → Job retenus, avec score
+telegram_bot/ 4. commandes (/add, /list, /discover…) et récapitulatif quotidien
+pipeline/      orchestration : service (opérations unitaires), daily (run cron, --listen)
+benchmark/     banc d'essai ; tests/ : tests unitaires sans réseau
+```
+
+Dépendances autorisées : `core` ← tous ; `discovery`, `collect`, `match` ←
+`pipeline` ; `telegram_bot` → `pipeline` (jamais directement `collect`).
+
+## Fonctionnement
+
+Schéma de l'ordre des tentatives et de leur coût : [`docs/strategie_recuperation.html`](docs/strategie_recuperation.html).
+
+À chaque run (cron, 4h00) :
+
+1. Traite les commandes Telegram reçues depuis le dernier run (`/add`, `/remove`…).
+2. Pour chaque entreprise de `data/companies.json`, en parallèle :
+   - API déjà identifiée → on l'interroge ; sinon **détection** (voir plus bas) ;
+   - source absente ou **médiocre** (sitemap, liste HTML, JSON du site sans lieu ;
+     voir `collect/quality.py`) → recherche d'une meilleure source, au plus une fois
+     tous les 30 jours : **recherche IA de l'API** (palier A, quelques centimes une
+     fois, mémorisée), puis apprentissage par navigateur (palier B, gratuit) ; la
+     meilleure source est gardée ;
+   - toujours aucune offre → repli IA (lecture de la page à chaque run, plafonné), si activé.
+   L'ordre suit la **qualité d'abord, le coût ensuite**.
+3. Filtre localement (mots-clés, exclusions, lieu — `match/matcher.py`, sans IA),
+   déduplique contre `data/jobs_seen.csv`, envoie les nouveautés sur Telegram.
+
+Le message liste aussi les sources en échec ou non supportées.
+
+## Ajouter des entreprises
+
+**Via Telegram** (le plus simple) — seul `TELEGRAM_CHAT_ID` est autorisé :
+
+| Commande | Effet |
+|---|---|
+| `/add <url> [nom]` | ajoute la page, détecte l'API, renvoie un aperçu immédiat (l'adresse peut aussi être directement celle de l'ATS : `https://x.wd5.myworkdayjobs.com/Site`, `boards.greenhouse.io/x`… — utile quand la page carrières n'est pas reconnue) |
+| `/remove <n°\|nom\|url>` | retire une entreprise |
+| `/list` | liste numérotée avec état (✅ ok, ⚠️ erreur, ❓ non supportée) |
+| `/check <n°\|nom>` | offres pertinentes de cette entreprise maintenant |
+| `/discover` | propose de nouvelles entreprises (recherche web par IA, budget `discovery.max_budget_usd`) ; chaque page proposée est vérifiée (API reconnue ?) et livrée avec sa commande `/add` prête à copier — rien n'est ajouté automatiquement |
+
+Coller directement une ou plusieurs URLs équivaut à `/add`.
+
+Les commandes sont traitées (a) au début du run quotidien, (b) en direct si tu
+lances l'écoute en continu :
+
+```bash
+python3 job_alert_bot.py --listen
+```
+
+(à lancer sous `systemd`/`tmux`/`nohup` ; les deux modes peuvent tourner en
+parallèle, la base est protégée par un verrou de fichier).
+
+**Via `config.yaml`** : la section `companies:` ne sert qu'à *initialiser*
+`data/companies.json` au premier run. Ensuite la vraie liste est ce fichier
+(non versionné).
+
+## Détection de l'API (`collect/ats/`)
+
+`ats.detect(url, nom)` essaie, du plus fiable au plus générique :
+
+0. adresse périmée (404) : on repart de l'accueil du site ; redirection
+   `<meta refresh>` suivie ; un défi anti-robot (Incapsula, AWS WAF) est traité
+   comme un refus (403), jamais contourné ;
+1. **Motif d'URL** connu (`boards.greenhouse.io/x`, `x.wd3.myworkdayjobs.com/…`) ;
+   les ATS marqués « à vérifier » (Workday, Avature, .jobs, ancien lien
+   SuccessFactors…) sont interrogés avant d'être retenus — s'ils ne répondent
+   pas, la détection passe au candidat suivant ;
+2. **la page** : URL finale après redirection, liens / iframes / scripts d'un
+   ATS connu (le plus fréquent l'emporte), contenu propre à un ATS
+   (SuccessFactors, Teamtailor sur domaine personnalisé) ;
+3. **jusqu'à 3 liens « voir les offres »** du même site (texte « View all jobs »,
+   « Voir les offres »… chemin `/careers/search`, `/positions`… ou sous-domaine
+   `careers.` / `jobs.`), hors fiches d'offre individuelles, même analyse ;
+4. **ATS sans domaine visible** (Stripe, Airbnb affichent Greenhouse sous leur
+   propre domaine) : le nom de l'entreprise est essayé comme identifiant sur
+   Greenhouse, Lever (US/EU), Ashby, SmartRecruiters, Recruitee, Teamtailor,
+   Personio, BambooHR et Workable, puis `{nom}.eightfold.ai`, puis les suffixes
+   usuels (`andurilindustries`, `doordashusa` sur Greenhouse ; `ubisoft2` sur
+   SmartRecruiters). La réponse n'est retenue que si ses offres apparaissent sur
+   les pages lues, ou si l'employeur du tableau est bien cette entreprise
+   (`collect/ats/identity.py` : domaine des offres, site web publié, nom identique —
+   les homonymes comme Vinci ≠ getvinci.ai sont écartés ; tableaux abandonnés
+   — dernière offre de plus d'un an — ignorés). Si la page carrières refuse les
+   robots, seule cette étape est tentée (le site n'est pas réinterrogé), puis
+   le **sous-domaine carrières officiel** (`jobs.{domaine}`, `careers.{domaine}`,
+   souvent hébergé par l'ATS : jobs.vinci.com, careers.3m.com) — retenu
+   seulement s'il désigne explicitement un ATS, abandonné s'il refuse aussi ;
+   **sonde Workday** : le nom est essayé comme tenant sur les serveurs Workday
+   (`{nom}.wd{N}.myworkdayjobs.com/robots.txt`, public, qui liste les sites
+   carrières ; un tenant inexistant répond 422). Retenu si la raison sociale des
+   offres (« 609 Salesforce Taiwan Ltd. ») est bien l'entreprise — un homonyme
+   est écarté. Un défi anti-robot (429) n'est pas réessayé ;
+5. **générique, sur les pages lues** : JSON-LD `JobPosting` (≥ 2 offres sur une
+   page suivie), puis **liste d'offres dans le JSON embarqué** (`__NEXT_DATA__`,
+   `window.__INITIAL_STATE__`, `<script type="application/json">`…) — un
+   tableau d'objets avec un titre ET un attribut d'offre (lieu, département,
+   date…), ce qui écarte les menus ;
+6. **générique : sitemap du site** (`robots.txt` → `sitemap.xml`) : une offre par
+   fiche listée, titre déduit de l'adresse ; les fiches dont le titre contient un
+   mot recherché sont ouvertes pour obtenir le vrai titre et le lieu (JSON-LD) ;
+7. **générique : liste HTML** — un groupe d'au moins 5 liens vers des fiches
+   d'offres de même préfixe dont les intitulés ressemblent à des postes
+   (offres de la page seulement) ;
+8. sous-domaine carrières officiel (comme ci-dessus), puis **apprentissage
+   par navigateur** (voir ci-dessous) ;
+9. sinon → recherche IA ponctuelle de l'API (adresse proposée par l'IA, puis
+   étapes 1-8 dessus ; mémorisée même si l'API est momentanément limitée), puis repli IA.
+
+Limites des connecteurs génériques : le JSON embarqué ne contient parfois que
+la première page de résultats (Disney, Orange : 10 offres) ; le sitemap ne donne
+pas le lieu des offres non enrichies (gardées si `keep_unknown_location: true`).
+
+### Apprentissage par navigateur (`collect/ats/learned.py`, `collect/learn/capture.js`)
+
+Pour les ATS sans connecteur (Oracle, Eightfold, SuccessFactors en JavaScript…),
+au lieu d'écrire un connecteur par fournisseur :
+
+1. **Observation (une fois)** : la page est ouverte dans Chromium sans interface
+   (Playwright). On enregistre les réponses JSON qu'elle charge elle-même et
+   les liens affichés. Si la page n'en contient pas, les liens « offres » de la
+   page sont essayés (Oracle : accueil → `/jobs`).
+2. **Analyse** : dans ces réponses, on cherche le tableau d'objets qui ressemble
+   à des offres (un titre + un attribut d'offre ; offres « emballées » déballées),
+   puis on en déduit les champs titre / lieu / date / identifiant et le **modèle
+   d'URL de fiche** à partir des liens de la page (`…/job/{urlTitle}/{id}-fr_FR`).
+3. **Vérification** : la requête est rejouée avec `requests` (sans navigateur ni
+   cookies) ; la recette n'est gardée que si elle redonne les mêmes offres.
+4. **Pagination** : paramètre `offset` / `page` / `start` trouvé dans l'URL ou le
+   corps ; à défaut, taille de page agrandie (`limit=100`) et `offset` inséré à
+   côté, gardé seulement si la page suivante apporte de nouvelles offres.
+5. **Mémorisation** : la recette devient l'« ATS » de l'entreprise
+   (`{"type": "learned", "params": {...}}`) ; les runs suivants la rejouent
+   directement. Si elle casse, la détection — et l'apprentissage — sont refaits.
+
+Elle intervient aussi quand un connecteur générique détecté renvoie 0 offre
+(SuccessFactors en JavaScript : OPG, Hydro-Québec). Réglage :
+`collect.learning_enabled`. Nécessite `node` et le paquet `playwright`
+(`cd collect/learn && npm install playwright && npx playwright install chromium`). Le navigateur ne
+lit que des pages publiques : un site qui refuse les robots (403) est écarté
+avant d'arriver ici. Essai sur le banc : `python3 -m benchmark.learn_trial`
+(rapport `benchmark/LEARN_REPORT.md`).
+
+Le résultat est mis en cache dans `companies.json` (`ats`). Un échec
+*structurel* de l'API en cache (404…) déclenche une re-détection immédiate ; un
+échec *transitoire* (timeout, 5xx, 429) garde le cache.
+
+| ATS | Interface utilisée |
+|---|---|
+| Greenhouse | `boards-api.greenhouse.io/v1/boards/{t}/jobs` |
+| Lever (US/EU) | `api.lever.co/v0/postings/{t}` |
+| Ashby | `api.ashbyhq.com/posting-api/job-board/{t}` |
+| Workable | `apply.workable.com/api/v3/accounts/{t}/jobs` (paginé) |
+| SmartRecruiters | `api.smartrecruiters.com/v1/companies/{t}/postings` (paginé) |
+| Recruitee | `{t}.recruitee.com/api/offers/` |
+| BambooHR | `{t}.bamboohr.com/careers/list` |
+| Personio | `{t}.jobs.personio.{de,com}/xml` |
+| Teamtailor | `{t}.teamtailor.com/jobs.rss` ou `{domaine perso}/jobs.rss` |
+| Phenom | `POST {domaine}/widgets` (refineSearch, 100 offres/page ; `refNum` lu dans la page) |
+| iCIMS | `{t}.icims.com/jobs/search?pr=N&in_iframe=1` (HTML) ; Jibe : `{domaine}/api/jobs` — *testés sur réponses simulées seulement* |
+| Workday | `…/wday/cxs/{tenant}/{site}/jobs` (recherche par mot-clé) |
+| SuccessFactors (RMK) | `{site}/search/?q=…&startrow=N` (HTML serveur, tuiles) ; sinon `POST {site}/services/recruiting/v1/jobs` (jeton CSRF de la page) ; ancien lien `careerNN.sapsf.com/careers?company=` résolu vers le site RMK |
+| Eightfold | `{t}.eightfold.ai/api/pcsx/search` ou `/api/apply/v2/jobs` |
+| Oracle Recruiting Cloud | `{hôte}.oraclecloud.com/hcmRestApi/resources/latest/recruitingCEJobRequisitions` |
+| Radancy (TalentBrew) | `{site}/search-jobs/results?CurrentPage=N` |
+| Avature | `{site}/SearchJobs/?jobOffset=N` (HTML) |
+| Talentsoft | `{site}/offre-de-emploi/liste-toutes-offres.aspx?page=N` (HTML) |
+| DirectEmployers (.jobs) | `{x}.jobs/api/v1/solr/search?page=N` |
+| Gem | `api.gem.com/job_board/v0/{t}/job_posts/` |
+| HiBob | `{t}.careers.hibob.com/api/job-ad` (en-tête `companyidentifier`) |
+| Kula | `careers.kula.ai/api/internal/ats_job_posts?accountName={t}` |
+| Njoyn | `{x}.njoyn.com/corp/xweb/xweb.asp?CLID=N&page=joblisting` (HTML) |
+| Cornerstone OnDemand | `{corp}.csod.com/ux/ats/careersite/{id}` → POST `{cloud}rec-job-search/external/jobs` (jeton invité fourni par la page publique) |
+| Rippling Recruiting | `ats.rippling.com/{x}` ou widget `data-job-board-id` → `api.rippling.com/platform/api/ats/v1/board/{x}/jobs` |
+| Jobvite | `jobs.jobvite.com/{x}/jobs?p=N` (tableau HTML) |
+| Breezy HR | `{x}.breezy.hr/json` |
+| ADP Workforce Now | `workforcenow.adp.com/…/staffing/v1/job-requisitions?cid=…` |
+| Paradox (sites carrières) | `{site}/jobs/page/N` (HTML serveur) |
+| Amazon, Apple, Google, IBM | API / pages de recherche publiques propres |
+| Pages web | JSON-LD `JobPosting` |
+| Pages web | JSON embarqué (Next.js, état initial…) |
+| Sitemap | `sitemap.xml` + fiches JSON-LD |
+| Pages web | liste HTML de liens vers des fiches d'offres |
+
+**Ajouter un ATS** : créer `collect/ats/monats.py` avec une classe `@register` dérivée
+de `Provider` (`url_patterns` + `fetch()`), l'ajouter à `_load_providers()`
+dans `collect/ats/registry.py`, et un test dans `tests/test_ats.py`.
+
+## Banc d'essai (`benchmark/`)
+
+`benchmark/sites.csv` liste ~240 pages carrières réelles (USA, Canada, France ;
+grands groupes, ETI, startups ; tous secteurs avec un accent nucléaire/énergie).
+Il sert à mesurer si une modification de la détection ou d'un connecteur
+améliore ou dégrade le bot :
+
+```bash
+python3 -m benchmark.run                  # passe complète (~15-20 min), comparée à la référence
+python3 -m benchmark.run --no-learn       # sans l'apprentissage par navigateur
+python3 -m benchmark.run --only FR        # un pays
+python3 -m benchmark.run --match kinec    # quelques sites
+python3 -m benchmark.run --save-baseline  # la passe courante devient la référence
+python3 -m benchmark.run --set sites_new  # 2e jeu (144 entreprises jamais vues pendant le réglage)
+```
+
+Chaque site reçoit un résultat : `api` (succès : offres récupérées sans IA),
+`api_empty`, `api_error`, `unsupported` (aucune API reconnue), `blocked`
+(anti-bot), `unreachable`. Le rapport donne le taux de succès, la répartition
+par pays/taille/ATS, et surtout **les connecteurs manquants** : les ATS connus
+mais non gérés dont la signature apparaît dans les pages non reconnues.
+
+- `benchmark/baseline.json` + `benchmark/REPORT.md` : référence versionnée.
+- `benchmark/sites_new.csv` : jeu d'élargissement (63 US, 40 CA, 46 FR → 144 après nettoyage), mesuré à part
+  (`baseline_sites_new.json`, `REPORT_sites_new.md`) pour ne pas mélanger avec la référence. Premier passage : 73/130 = 56 % ; après Cornerstone, Rippling, Jobvite et la pagination HTML : 81/130 = 62 %
+  — c'est le vrai taux « hors échantillon », le jeu principal ayant servi à régler les détecteurs.
+  Dernière référence : **187/236 = 79 %** des sites avec offres récupérées sans
+  IA (93 au départ). Les 34 sites « blocked » refusent les robots et ne sont
+  jamais contournés ; Workday (Cloudflare) lance par moments un défi à toute
+  l'IP du serveur de test — 8 des 12 tenants ont répondu lors de cette passe.
+- Méthode : modifier le code → `python3 -m benchmark.run` → lire « Améliorations /
+  Régressions » → si le gain est réel, `--save-baseline` et commit.
+- Le réseau varie (anti-bot, limites de débit, IP du serveur) : un site isolé
+  qui bascule n'est pas un verdict ; `blocked` dépend de la machine qui lance le banc.
+- Ajouter un site : une ligne `nom,pays,taille(L/M/S),url` dans `sites.csv`.
+
+## Configuration (`config.yaml`)
+
+`config.yaml` est un **exemple neutre**. Ta configuration personnelle (profil, zone,
+entreprises) va dans **`config.local.yaml`**, jamais versionné, lu à sa place s'il
+existe : `cp config.yaml config.local.yaml`, puis modifie la copie.
+
+Un seul fichier, une section par module. Toutes les valeurs par défaut sont dans
+`core/config.py` (`DEFAULTS`) : `config.yaml` ne contient que ce que tu changes.
+Au démarrage, le fichier est vérifié — une clé mal orthographiée ou une valeur du
+mauvais type arrête le programme avec un message (`réglage inconnu match.strictnes`).
+L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertissement.
+
+| Section | Module | Réglages |
+|---|---|---|
+| `profile`, `location` | match, discovery, repli IA | mots-clés, exclusions, niveau, pays, villes, `remote_ok` |
+| `companies` | — | liste de départ (copiée dans `data/companies.json` au 1er run) |
+| `discovery` | 1. découverte | `max_new`, `max_budget_usd`, `angles` (angle de recherche du jour, en rotation) |
+| `collect` | 2. récupération | `learning_enabled`, `ai_locate_enabled`, `ai_locate_budget_usd`, `ai_locate_retry_days`, `ai_fallback_enabled`, `ai_fallback_budget_usd` ; `network` (délai, essais, pause entre requêtes, `slow_domains`) ; `learning.capture_timeout_seconds` ; `max_jobs` (plafond d'offres par ATS, ex. `{workday: 200}`) |
+| `match` | 3. adéquation | `strictness`, `keep_unknown_location` |
+| `pipeline` | orchestration, notification | `max_workers`, `max_results_per_source`, `max_results_per_run`, `max_budget_usd_run` (plafond IA du run : au-delà, appels reportés au lendemain) |
+| `ai` | appel `claude -p` | `claude_bin`, `timeout_seconds`, `model` / `fallback_model` (alias `haiku` / `sonnet` : dernière version de chaque gamme ; le modèle réel et le coût du run sont affichés dans Telegram), `effort` (`low`, `medium`, `high`) |
+| `.env` | Telegram | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID` (secrets, non versionnés) |
+
+- `match.strictness` (0–1) : score = meilleur mot-clé, en fraction de ses mots
+  trouvés dans le **titre** (« cloud security engineer » vs « Cloud Security
+  Project Manager » = 0,67) ; à défaut 0,6 × cette fraction dans la description.
+  1 = phrase exacte, 0,6 (défaut) ≈ 2 mots sur 3, 0 = tout passe.
+- `collect.ai_locate_enabled` / `ai_locate_budget_usd` (0,15 $) / `ai_locate_retry_days`
+  (30) : recherche IA ponctuelle de l'API — quelques centimes une fois par
+  entreprise (Pfizer : 0,08 $), au lieu du repli IA à chaque run.
+- `collect.ai_fallback_enabled: false` : les pages non reconnues sont seulement
+  signalées ; `--no-ai` désactive toute IA pour un run (recherche et repli).
+- Restent dans le code, documentés près de leur usage : les seuils internes des
+  connecteurs (pages maximum, nombre de liens d'une liste HTML…) — les changer
+  demande de repasser le banc d'essai. Le banc applique ses propres réglages
+  `collect` (Workday plafonné à 20 offres, pause de 3 s) par le même mécanisme.
+
+## Debug
+
+```bash
+python3 job_alert_bot.py --dry-run                 # aucune écriture, affiche le message
+python3 job_alert_bot.py --dry-run --only "Acme"   # une entreprise (nom, n° ou URL)
+python3 -m unittest discover -s . -t .             # tests (sans réseau)
+```
+
+## Fichiers
+
+| Fichier | Rôle |
+|---|---|
+| `job_alert_bot.py` | Point d'entrée (cron) → `pipeline/daily.py` |
+| `pipeline/daily.py` | Run quotidien, mode `--listen` |
+| `pipeline/service.py` | Contrôler / ajouter une entreprise, découverte vérifiée |
+| `core/models.py` | Modèle `Job` partagé |
+| `core/company_store.py` | Liste d'entreprises (verrou de fichier) |
+| `core/seen_jobs.py`, `core/config.py`, `core/claude_query.py` | Offres déjà vues, config, appel `claude -p` |
+| `discovery/ai_search.py` | Suggestions d'entreprises par recherche web |
+| `collect/ats/` | Détection d'API et connecteurs ATS |
+| `collect/tracker.py` | API en cache, redétection, source alternative, gestion des erreurs |
+| `collect/ai_locate.py` | Recherche IA ponctuelle de l'adresse de l'API (mémorisée) |
+| `collect/ai_fallback.py` | Repli IA quand aucune API n'est reconnue |
+| `collect/ats/learned.py`, `collect/learn/capture.js` | Apprentissage de recettes d'API par navigateur |
+| `match/matcher.py` | Filtrage mots-clés / exclusions / lieu |
+| `telegram_bot/commands.py`, `telegram_bot/notify.py` | Commandes, envoi, récapitulatif |
+| `benchmark/` | Banc d'essai : sites réels, script, référence |
+| `setup.sh` | Installation et cron |
