@@ -56,6 +56,34 @@ DEFAULTS: dict = {
         "learning": {
             "capture_timeout_seconds": 45,
         },
+        # LinkedIn et Indeed par leurs alertes e-mail (collect/jobsites/email_alerts.py).
+        # Actif seulement si MAIL_USER et MAIL_APP_PASSWORD sont dans .env.
+        "email_alerts": {
+            "enabled": True,
+            "imap_host": "imap.gmail.com",
+            "imap_port": 993,
+            "folder": "INBOX",         # dossier ou libellé Gmail où arrivent les alertes
+            "lookback_days": 7,        # messages relus à chaque run (le déjà-vu est écarté)
+            "max_messages": 60,        # les plus récents d'abord
+            "trust_location": True,    # zone déjà choisie dans l'alerte : pas de second filtre de ville
+            # Expéditeurs lus : adresse exacte, ou domaine entier (sans « @ »)
+            "senders": {
+                "linkedin": ["jobalerts-noreply@linkedin.com", "jobs-listings@linkedin.com"],
+                "indeed": ["alert@indeed.com", "jobalert.indeed.com"],
+            },
+        },
+        # Indeed par son connecteur officiel pour Claude (collect/jobsites/indeed_connector.py)
+        "indeed_connector": {
+            "enabled": False,          # demande un compte Indeed connecté à `claude` (voir README)
+            "country": "",             # code pays (FR, CA…) ; défaut : location.countries s'il est unique
+            # Lieux cherchés ; défaut : location.cities + télétravail. Plusieurs pays :
+            # [{where: "Paris", country: "FR"}, {where: "Toronto, ON", country: "CA"}]
+            "locations": [],
+            "max_searches": 8,         # mots-clés × lieux par run (au-delà : rotation quotidienne)
+            "max_age_days": 14,        # offres plus anciennes ignorées (0 = pas de limite)
+            "trust_location": True,
+            "budget_usd": 0.10,        # plafond par run (coût constaté : moins d'un centime)
+        },
         # Plafond d'offres récupérées par ATS, ex. {workday: 200} (défaut : celui du connecteur)
         "max_jobs": {},
     },
@@ -70,6 +98,7 @@ DEFAULTS: dict = {
     "pipeline": {
         "max_workers": 8,              # entreprises contrôlées en parallèle
         "max_results_per_source": 5,   # nouvelles offres notifiées par entreprise
+        "max_results_per_jobsite": 10, # nouvelles offres notifiées par site d'emploi (LinkedIn, Indeed)
         "max_results_per_run": 30,     # nouvelles offres notifiées par run
         # Plafond de dépense IA du run entier : une fois atteint, les appels restants
         # sont reportés au lendemain (protège aussi d'un futur modèle plus cher)
@@ -108,7 +137,8 @@ LEGACY = {
 }
 
 # Sections au contenu libre (pas de vérification clé par clé).
-_FREE = {"companies", "collect.max_jobs", "collect.network.slow_domains", "discovery.angles"}
+_FREE = {"companies", "collect.max_jobs", "collect.network.slow_domains", "discovery.angles",
+         "collect.email_alerts.senders", "collect.indeed_connector.locations"}
 
 
 class ConfigError(ValueError):

@@ -79,8 +79,10 @@ def format_usage(usage: dict | None) -> list[str]:
     return lines
 
 
-def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict | None = None) -> str:
-    """Message du run quotidien : nouvelles offres, entreprises vérifiées, problèmes."""
+def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict | None = None,
+                  sites: list = ()) -> str:
+    """Message du run quotidien : nouvelles offres, entreprises et sites d'emploi vérifiés, problèmes."""
+    site_labels = {s.label for s in sites}
     date_str = datetime.now().strftime("%A %d %B %Y").capitalize()
     lines = [f"🧭 *Job Alert — {len(jobs)} nouvelle(s) offre(s)*", f"📅 {date_str}", ""]
     if jobs:
@@ -88,10 +90,15 @@ def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict
             title = j.title if len(j.title) <= 60 else j.title[:57] + "..."
             label = f"{title} — {j.company or j.source} — {j.location or '?'}"
             pct = f" · {round(j.score * 100)}%" if j.score < 1 else ""
-            lines.append(f"{i}. [{escape_md(label, link=True)}]({j.url}){pct}")
+            via = f" · via {j.source}" if j.source in site_labels else ""
+            lines.append(f"{i}. [{escape_md(label, link=True)}]({j.url}){pct}{via}")
     else:
         lines.append("Aucune nouvelle offre aujourd'hui.")
     lines += ["", f"🔎 {n_companies} entreprise(s) vérifiée(s)"]
+    for s in sites:
+        if not s.errors or s.total:
+            detail = s.note if s.note and not s.total else f"{s.total} offre(s), {len(s.relevant)} pertinente(s)"
+            lines.append(f"📬 {s.label} : {escape_md(detail)}")
     if problems:
         lines.append("⚠️ À vérifier : " + escape_md("; ".join(problems)))
     lines += format_usage(usage)

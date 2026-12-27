@@ -1,5 +1,6 @@
 """Run quotidien (cron) : pour chaque entreprise suivie, récupère les offres
-(collect), garde les pertinentes (match) et envoie le récapitulatif (telegram_bot)."""
+(collect), garde les pertinentes (match) et envoie le récapitulatif (telegram_bot).
+S'y ajoutent les offres des sites d'emploi (LinkedIn, Indeed), si configurés."""
 import argparse
 import logging
 import sys
@@ -10,7 +11,7 @@ from collect.ats import Http
 from core import claude_query
 from core import company_store as store
 from core.config import load_config
-from core.seen_jobs import append_jobs, load_seen_urls
+from core.seen_jobs import append_jobs, load_seen
 from pipeline import service
 from telegram_bot import commands as telegram_bot
 from telegram_bot.notify import format_digest, send_telegram
@@ -22,10 +23,10 @@ def parse_args():
     p = argparse.ArgumentParser(description="Suivi d'offres d'emploi par entreprise")
     p.add_argument("--dry-run", action="store_true",
                    help="pas de Telegram, pas de CSV, pas de sauvegarde ; affiche le message")
-    p.add_argument("--only", metavar="NAME", help="une seule entreprise (nom, numéro ou URL)")
+    p.add_argument("--only", metavar="NAME", help="une seule entreprise (nom, numéro ou URL), ou un site : linkedin, indeed")
     p.add_argument("--listen", action="store_true",
                    help="écoute les commandes Telegram en continu (processus dédié)")
-    p.add_argument("--no-ai", action="store_true", help="désactive le repli IA pour ce run")
+    p.add_argument("--no-ai", action="store_true", help="aucun appel IA pour ce run (ni connecteur Indeed)")
     return p.parse_args()
 
 
@@ -49,7 +50,13 @@ def main():
             logging.warning(f"Commandes Telegram ignorées : {e}")
 
     companies = store.load_companies(cfg)
-    if args.only:
+    only_site = args.only.casefold() if args.only and args.only.casefold() in service.JOBSITES else None
+    if only_site:
+        companies = []
+        if not service.jobsites_configured(cfg, not args.no_ai).get(only_site):
+            logging.error(f"{service.JOBSITES[only_site]} : aucun canal configuré (README, « LinkedIn et Indeed »)")
+            sys.exit(1)
+    elif args.only:
         c = store.find(companies, args.only)
         if not c:
             logging.error(f"Entreprise inconnue : {args.only}")
@@ -79,16 +86,18 @@ def main():
             elif out.ai_used:
                 logging.info(f"{c['name']}: repli IA, coût ${out.ai_cost:.3f}")
 
-    seen = load_seen_urls()
+    sites = service.check_jobsites(cfg, allow_ai, only_site) if only_site or not args.only else []
+
+    seen = load_seen()
     new_jobs, problems = [], []
     for c in companies:
         out = outcomes[c["url"]]
         res = out.result
         fresh = []
         for j in out.relevant:
-            if j.url not in seen:
-                seen.add(j.url)
-                j.source = c["name"]
+            j.source = c["name"]
+            if not seen.known(j):
+                seen.add(j)
                 fresh.append(j)
         new_jobs += fresh[: p["max_results_per_source"]]
         logging.info(f"{c['name']}: {res.status}, {len(res.jobs)} offre(s), "
@@ -97,13 +106,24 @@ def main():
         if res.status != "ok":
             problems.append(f"{c['name']} ({res.error})")
 
+    # Sites d'emploi en dernier : à offre égale, le lien de la page carrières l'emporte.
+    for s in sites:
+        fresh = []
+        for j in s.relevant:
+            if not seen.known(j, jobsite=True):
+                seen.add(j, jobsite=True)
+                fresh.append(j)
+        new_jobs += fresh[: p["max_results_per_jobsite"]]
+        logging.info(f"{s.label}: {s.total} offre(s), {len(s.relevant)} pertinente(s), {len(fresh)} nouvelle(s)")
+        problems += [f"{s.label} ({e})" for e in s.errors]
+
     new_jobs = new_jobs[: p["max_results_per_run"]]
     usage = claude_query.run_usage()
     logging.info(f"Coût IA du run : ${usage['spent']:.2f} ({', '.join(usage['models']) or 'aucun modèle'})"
                  + (f", reporté (plafond) : {', '.join(usage['skipped'])}" if usage["skipped"] else ""))
 
     if args.dry_run:
-        print(format_digest(new_jobs, len(companies), problems, usage))
+        print(format_digest(new_jobs, len(companies), problems, usage, sites))
         return
 
     def apply(all_companies):  # relecture sous verrou : /add concurrents préservés
@@ -114,7 +134,7 @@ def main():
                 r = out.result
                 store.record_check(live, r.status, r.error, len(r.jobs), len(out.relevant), r.board, r.ai_locate, r.upgrade)
     store.mutate(apply)
-    send_telegram(format_digest(new_jobs, len(companies), problems, usage))
+    send_telegram(format_digest(new_jobs, len(companies), problems, usage, sites))
     if new_jobs:
         append_jobs(new_jobs)
 

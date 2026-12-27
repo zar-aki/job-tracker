@@ -61,6 +61,19 @@ collect:                         # 2. récupérer les offres
     slow_domains:                # sites protégés par un limiteur : pause plus longue
       myworkdayjobs.com: 2.0
       myworkdaysite.com: 2.0
+  # LinkedIn et Indeed par leurs alertes e-mail : actif dès que MAIL_USER et
+  # MAIL_APP_PASSWORD sont dans .env (README, « LinkedIn et Indeed »).
+  email_alerts:
+    imap_host: "imap.gmail.com"
+    folder: "INBOX"              # ou le libellé Gmail où tu ranges les alertes
+    lookback_days: 7             # messages relus à chaque run (le déjà-vu est écarté)
+  # Indeed par son connecteur officiel pour Claude : à connecter une fois (README).
+  indeed_connector:
+    enabled: false
+    max_searches: 8              # mots-clés × villes par run (au-delà : rotation quotidienne)
+    max_age_days: 14             # offres plus anciennes ignorées
+    # Plusieurs pays dans `location` : préciser le pays de chaque lieu
+    # locations: [{where: "Paris", country: "FR"}, {where: "Toronto, ON", country: "CA"}]
   # Plafond d'offres récupérées par ATS (défaut : celui du connecteur), ex. :
   # max_jobs: {workday: 200, phenom: 1000}
 
@@ -76,6 +89,7 @@ match:                           # 3. adéquation avec le profil
 pipeline:                        # orchestration et notification Telegram
   max_workers: 8                 # entreprises contrôlées en parallèle
   max_results_per_source: 5      # nouvelles offres notifiées par entreprise
+  max_results_per_jobsite: 10    # nouvelles offres notifiées par site (LinkedIn, Indeed)
   max_results_per_run: 30        # nouvelles offres notifiées par run
   # Plafond de dépense IA du run entier : une fois atteint, les appels restants
   # sont reportés au lendemain. Protège aussi d'un futur modèle plus cher.

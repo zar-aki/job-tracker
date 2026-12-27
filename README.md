@@ -17,6 +17,7 @@ core/          socle : modèle Job, config.yaml, liste d'entreprises, offres dé
 discovery/  1. trouver de nouvelles entreprises → suggestions {name, careers_url}
 collect/    2. récupérer les offres d'une page carrières → liste de Job
                ats/ (détection d'API + connecteurs), tracker, repli navigateur (learn/), repli IA
+               jobsites/ (LinkedIn et Indeed : alertes e-mail, connecteur Indeed)
 match/      3. garder les offres adaptées au profil → Job retenus, avec score
 telegram_bot/ 4. commandes (/add, /list, /discover…) et récapitulatif quotidien
 pipeline/      orchestration : service (opérations unitaires), daily (run cron, --listen)
@@ -42,7 +43,9 @@ Schéma de l'ordre des tentatives et de leur coût : [`docs/strategie_recuperati
      meilleure source est gardée ;
    - toujours aucune offre → repli IA (lecture de la page à chaque run, plafonné), si activé.
    L'ordre suit la **qualité d'abord, le coût ensuite**.
-3. Filtre localement (mots-clés, exclusions, lieu — `match/matcher.py`, sans IA),
+3. **LinkedIn et Indeed**, si configurés : lit les alertes e-mail reçues et interroge le
+   connecteur Indeed (voir plus bas).
+4. Filtre localement (mots-clés, exclusions, lieu — `match/matcher.py`, sans IA),
    déduplique contre `data/jobs_seen.csv`, envoie les nouveautés sur Telegram.
 
 Le message liste aussi les sources en échec ou non supportées.
@@ -56,7 +59,7 @@ Le message liste aussi les sources en échec ou non supportées.
 | `/add <url> [nom]` | ajoute la page, détecte l'API, renvoie un aperçu immédiat (l'adresse peut aussi être directement celle de l'ATS : `https://x.wd5.myworkdayjobs.com/Site`, `boards.greenhouse.io/x`… — utile quand la page carrières n'est pas reconnue) |
 | `/remove <n°\|nom\|url>` | retire une entreprise |
 | `/list` | liste numérotée avec état (✅ ok, ⚠️ erreur, ❓ non supportée) |
-| `/check <n°\|nom>` | offres pertinentes de cette entreprise maintenant |
+| `/check <n°\|nom>` | offres pertinentes de cette entreprise maintenant ; aussi `/check linkedin`, `/check indeed` |
 | `/discover` | propose de nouvelles entreprises (recherche web par IA, budget `discovery.max_budget_usd`) ; chaque page proposée est vérifiée (API reconnue ?) et livrée avec sa commande `/add` prête à copier — rien n'est ajouté automatiquement |
 
 Coller directement une ou plusieurs URLs équivaut à `/add`.
@@ -74,6 +77,64 @@ parallèle, la base est protégée par un verrou de fichier).
 **Via `config.yaml`** : la section `companies:` ne sert qu'à *initialiser*
 `data/companies.json` au premier run. Ensuite la vraie liste est ce fichier
 (non versionné).
+
+## LinkedIn et Indeed (`collect/jobsites/`)
+
+En plus des entreprises suivies, le bot peut relever les offres de LinkedIn et d'Indeed, tous
+employeurs confondus. Les deux sites refusent les robots : leurs pages ne sont **jamais** lues
+(une adresse LinkedIn ou Indeed envoyée à `/add` est refusée avec une explication). Deux canaux,
+indépendants ; tour d'horizon et raisons des choix : [`docs/linkedin_indeed.md`](docs/linkedin_indeed.md).
+
+### Alertes e-mail — LinkedIn et Indeed, gratuit
+
+1. Crée tes alertes (mots-clés, lieu, fréquence quotidienne) sur LinkedIn et sur Indeed.
+2. Dans Gmail : active la validation en deux étapes, puis crée un
+   [mot de passe d'application](https://myaccount.google.com/apppasswords). Il donne accès à toute
+   la boîte : le bot l'ouvre en lecture seule et ne télécharge que les alertes, mais une boîte
+   dédiée, vers laquelle un filtre transfère les alertes, est plus prudente.
+3. Renseigne `MAIL_USER` et `MAIL_APP_PASSWORD` dans `.env`. Autre messagerie :
+   `collect.email_alerts.imap_host`.
+4. Vérifie :
+
+```bash
+python3 job_alert_bot.py --dry-run --only linkedin
+```
+
+Le format de ces messages n'est pas documenté et peut changer : une alerte reçue mais illisible
+est signalée dans le récapitulatif. Pour examiner un message (Gmail → ⋮ → « Télécharger le message ») :
+
+```bash
+python3 -m collect.jobsites.email_alerts alerte.eml
+```
+
+Si tes alertes viennent d'un autre expéditeur, les logs l'indiquent : ajoute-le à
+`collect.email_alerts.senders`.
+
+### Connecteur Indeed — recherche directe, moins d'un centime par run
+
+Connecteur officiel d'Indeed pour Claude, appelé par `claude -p`. À connecter une fois, sur la
+machine qui lance le bot :
+
+```bash
+claude mcp add --transport http --scope user indeed https://mcp.indeed.com/claude/mcp
+```
+
+```bash
+claude mcp login indeed
+```
+
+Puis `collect.indeed_connector.enabled: true` dans `config.local.yaml`. Le bot cherche tes
+mots-clés dans tes villes (et en télétravail si `remote_ok`), au plus `max_searches` recherches
+par run ; au-delà, elles tournent d'un jour à l'autre. Avec plusieurs pays, précise `locations`.
+
+### Règles communes
+
+- **Zone** : le lieu choisi dans l'alerte ou la recherche fait foi (« Puteaux » n'est pas écarté
+  pour « Paris ») ; `trust_location: false` réapplique le filtre `location.cities`.
+- **Doublons** : une offre est aussi reconnue par son contenu (titre, entreprise, lieu, pendant
+  60 jours), car le lien Indeed change à chaque recherche et la même offre arrive par plusieurs
+  sources. À offre égale, le lien de la page carrières l'emporte.
+- Au plus `pipeline.max_results_per_jobsite` nouvelles offres par site et par run ; le reste suit au prochain.
 
 ## Détection de l'API (`collect/ats/`)
 
@@ -260,10 +321,12 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
 | `companies` | — | liste de départ (copiée dans `data/companies.json` au 1er run) |
 | `discovery` | 1. découverte | `max_new`, `max_budget_usd`, `angles` (angle de recherche du jour, en rotation) |
 | `collect` | 2. récupération | `learning_enabled`, `ai_locate_enabled`, `ai_locate_budget_usd`, `ai_locate_retry_days`, `ai_fallback_enabled`, `ai_fallback_budget_usd` ; `network` (délai, essais, pause entre requêtes, `slow_domains`) ; `learning.capture_timeout_seconds` ; `max_jobs` (plafond d'offres par ATS, ex. `{workday: 200}`) |
+| `collect.email_alerts` | LinkedIn et Indeed | `enabled`, `imap_host`, `imap_port`, `folder`, `lookback_days`, `max_messages`, `trust_location`, `senders` (expéditeurs lus, par site) |
+| `collect.indeed_connector` | Indeed | `enabled`, `country`, `locations`, `max_searches`, `max_age_days`, `trust_location`, `budget_usd` |
 | `match` | 3. adéquation | `strictness`, `keep_unknown_location` |
-| `pipeline` | orchestration, notification | `max_workers`, `max_results_per_source`, `max_results_per_run`, `max_budget_usd_run` (plafond IA du run : au-delà, appels reportés au lendemain) |
+| `pipeline` | orchestration, notification | `max_workers`, `max_results_per_source`, `max_results_per_jobsite`, `max_results_per_run`, `max_budget_usd_run` (plafond IA du run : au-delà, appels reportés au lendemain) |
 | `ai` | appel `claude -p` | `claude_bin`, `timeout_seconds`, `model` / `fallback_model` (alias `haiku` / `sonnet` : dernière version de chaque gamme ; le modèle réel et le coût du run sont affichés dans Telegram), `effort` (`low`, `medium`, `high`) |
-| `.env` | Telegram | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID` (secrets, non versionnés) |
+| `.env` | Telegram, alertes e-mail | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `MAIL_USER`, `MAIL_APP_PASSWORD` (secrets, non versionnés) |
 
 - `match.strictness` (0–1) : score = meilleur mot-clé, en fraction de ses mots
   trouvés dans le **titre** (« cloud security engineer » vs « Cloud Security
@@ -273,7 +336,7 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
   (30) : recherche IA ponctuelle de l'API — quelques centimes une fois par
   entreprise (Pfizer : 0,08 $), au lieu du repli IA à chaque run.
 - `collect.ai_fallback_enabled: false` : les pages non reconnues sont seulement
-  signalées ; `--no-ai` désactive toute IA pour un run (recherche et repli).
+  signalées ; `--no-ai` désactive toute IA pour un run (recherche, repli et connecteur Indeed).
 - Restent dans le code, documentés près de leur usage : les seuils internes des
   connecteurs (pages maximum, nombre de liens d'une liste HTML…) — les changer
   demande de repasser le banc d'essai. Le banc applique ses propres réglages
@@ -284,6 +347,7 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
 ```bash
 python3 job_alert_bot.py --dry-run                 # aucune écriture, affiche le message
 python3 job_alert_bot.py --dry-run --only "Acme"   # une entreprise (nom, n° ou URL)
+python3 job_alert_bot.py --dry-run --only indeed   # un site d'emploi : linkedin, indeed
 python3 -m unittest discover -s . -t .             # tests (sans réseau)
 ```
 
@@ -303,6 +367,8 @@ python3 -m unittest discover -s . -t .             # tests (sans réseau)
 | `collect/ai_locate.py` | Recherche IA ponctuelle de l'adresse de l'API (mémorisée) |
 | `collect/ai_fallback.py` | Repli IA quand aucune API n'est reconnue |
 | `collect/ats/learned.py`, `collect/learn/capture.js` | Apprentissage de recettes d'API par navigateur |
+| `collect/jobsites/email_alerts.py` | LinkedIn et Indeed : alertes e-mail (IMAP) |
+| `collect/jobsites/indeed_connector.py` | Indeed : connecteur officiel, via `claude -p` |
 | `match/matcher.py` | Filtrage mots-clés / exclusions / lieu |
 | `telegram_bot/commands.py`, `telegram_bot/notify.py` | Commandes, envoi, récapitulatif |
 | `benchmark/` | Banc d'essai : sites réels, script, référence |

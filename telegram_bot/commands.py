@@ -3,7 +3,7 @@
   /add <url> [nom]   ajoute une page carrières (détecte l'API, aperçu immédiat)
   /remove <n|nom>    retire une entreprise
   /list              liste numérotée avec l'état de chaque source
-  /check <n|nom>     aperçu des offres pertinentes d'une entreprise
+  /check <n|nom>     aperçu des offres pertinentes d'une entreprise, ou de linkedin / indeed
   /discover          propose de nouvelles entreprises (recherche web, payante)
   /help
 
@@ -30,7 +30,7 @@ HELP = (
     "/add <url> [nom] — ajouter une page carrières\n"
     "/remove <n|nom> — retirer\n"
     "/list — entreprises suivies\n"
-    "/check <n|nom> — voir les offres pertinentes maintenant\n"
+    "/check <n|nom> — voir les offres pertinentes maintenant (aussi : linkedin, indeed)\n"
     "/discover — proposer de nouvelles entreprises (recherche web par IA)\n"
     "Tu peux aussi coller directement une ou plusieurs URLs."
 )
@@ -53,6 +53,10 @@ def cmd_add(args: str, cfg: dict, http) -> str:
     out = []
     for url in urls:
         url = url.rstrip(".,;)")
+        refusal = service.jobsite_refusal(url)
+        if refusal:
+            out.append(f"🚫 {escape_md(refusal)}.")
+            continue
         company, outcome, created = service.add_company(url, name, cfg, http)
         res = outcome.result
         head = f"*{escape_md(company['name'])}*"
@@ -83,8 +87,10 @@ def cmd_remove(args: str, cfg: dict, http) -> str:
 
 def cmd_list(args: str, cfg: dict, http) -> str:
     companies = store.load_companies(cfg)
+    sites = [f"📬 {service.JOBSITES[s]} — {escape_md(' + '.join(channels))}"
+             for s, channels in service.jobsites_configured(cfg).items()]
     if not companies:
-        return "Aucune entreprise suivie. Envoie une URL de page carrières."
+        return "\n".join(["Aucune entreprise suivie. Envoie une URL de page carrières."] + sites)
     lines = [f"*{len(companies)} entreprise(s) suivie(s)*"]
     for i, c in enumerate(companies, 1):
         s = c["stats"]
@@ -92,13 +98,26 @@ def cmd_list(args: str, cfg: dict, http) -> str:
         detail = f"{api}, {s['jobs_relevant']} pertinente(s)" if s["last_status"] == "ok" \
             else (s["last_error"] or "pas encore vérifiée")
         lines.append(f"{i}. {STATUS_ICON.get(s['last_status'], '⏳')} {escape_md(c['name'])} — {escape_md(detail)}")
-    return "\n".join(lines)
+    return "\n".join(lines + sites)
+
+
+def _check_jobsite(site: str, cfg: dict) -> str:
+    label = service.JOBSITES[site]
+    if site not in service.jobsites_configured(cfg):
+        return f"{label} n'est pas configuré (README, « LinkedIn et Indeed »)."
+    lines = []
+    for s in service.check_jobsites(cfg, only=site):
+        lines.append(f"*{label}* — {s.note if s.note and not s.total else f'{s.total} offre(s), {len(s.relevant)} pertinente(s)'}")
+        lines += [f"⚠️ {escape_md(e)}" for e in s.errors] + _jobs_preview(s.relevant)
+    return "\n".join(lines) or f"{label} : aucune réponse."
 
 
 def cmd_check(args: str, cfg: dict, http) -> str:
+    if args.strip().casefold() in service.JOBSITES:
+        return _check_jobsite(args.strip().casefold(), cfg)
     c = store.find(store.load_companies(cfg), args) if args.strip() else None
     if not c:
-        return "Usage : /check <numéro|nom> (voir /list)"
+        return "Usage : /check <numéro|nom> (voir /list), /check linkedin ou /check indeed"
     outcome = service.evaluate(c, cfg, http)
     res = outcome.result
     if res.status != "ok":

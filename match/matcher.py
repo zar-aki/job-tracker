@@ -71,11 +71,13 @@ def location_ok(job: Job, location_cfg: dict, keep_unknown: bool = True) -> bool
     return any(contains(loc, c) for c in cities)
 
 
-def filter_jobs(jobs: list[Job], cfg: dict, prefiltered: bool = False) -> list[Job]:
+def filter_jobs(jobs: list[Job], cfg: dict, prefiltered: bool = False,
+                trust_location: bool = False) -> list[Job]:
     """Applique exclusions, lieu et pertinence (`match_strictness`) ; renseigne
     `job.score`. `prefiltered=True` (résultats du repli IA, déjà jugés sur
     mots-clés/lieu par le modèle) : seuls l'exclusion et le seuil de score
-    sont appliqués."""
+    sont appliqués. `trust_location=True` (LinkedIn, Indeed) : zone déjà choisie
+    dans l'alerte ou la recherche, « Puteaux » n'est pas écarté pour « Paris »."""
     profile, location, m = cfg["profile"], cfg["location"], cfg["match"]
     strictness = m["strictness"]
     keep_unknown = m["keep_unknown_location"]
@@ -84,7 +86,7 @@ def filter_jobs(jobs: list[Job], cfg: dict, prefiltered: bool = False) -> list[J
         if not j.title or not j.url or is_excluded(j, profile.get("exclude_keywords", [])):
             continue
         if not prefiltered:
-            if not location_ok(j, location, keep_unknown):
+            if not trust_location and not location_ok(j, location, keep_unknown):
                 continue
             j.score = keyword_score(j, profile.get("keywords", []))
         if j.score >= strictness:

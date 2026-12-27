@@ -6,13 +6,16 @@ import logging
 from datetime import date, timedelta
 from dataclasses import dataclass, field
 
-from collect import ai_fallback, ai_locate, ats, quality
+from collect import ai_fallback, ai_locate, ats, jobsites, quality
 from collect.ats import Http
+from collect.jobsites import SITES, email_alerts, indeed_connector
 from collect.tracker import CheckResult, check_company, learn_recipe
 from core import company_store as store
 from core.models import Job
 from discovery import discover_companies
 from match import filter_jobs
+
+JOBSITES = SITES                   # sites d'emploi {clé: nom}, pour l'interface
 
 
 @dataclass
@@ -59,6 +62,9 @@ def evaluate(company: dict, cfg: dict, http: Http, allow_ai: bool = True,
     3. toujours rien → repli IA (palier D, payé à chaque run) ;
     4. filtrage local."""
     c = cfg["collect"]
+    refusal = jobsite_refusal(company["url"])
+    if refusal:                              # jamais interrogé par le bot
+        return Outcome(CheckResult(status="unsupported", error=refusal))
     learn = allow_learn and c["learning_enabled"]
     use_ai = allow_ai and c["ai_locate_enabled"]
     res = check_company(company, http, queries_for(cfg))
@@ -105,6 +111,67 @@ def evaluate(company: dict, cfg: dict, http: Http, allow_ai: bool = True,
     for j in relevant:
         j.company = j.company or company["name"]
     return Outcome(res, relevant, ai_cost=cost, ai_located=located)
+
+
+def jobsite_refusal(url: str) -> str | None:
+    """Explication si `url` est une page LinkedIn ou Indeed, sinon None."""
+    site = jobsites.site_of(url)
+    if not site:
+        return None
+    return (f"{SITES[site]} refuse les robots : suis-le par ses alertes e-mail (README, « LinkedIn et Indeed »), "
+            "ou ajoute la page carrières de l'entreprise")
+
+
+@dataclass
+class SiteOutcome:
+    """Bilan d'un site d'emploi pour le run, tous canaux confondus."""
+    site: str                      # clé de SITES
+    label: str
+    total: int = 0                 # offres lues
+    relevant: list[Job] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    note: str | None = None
+    cost_usd: float = 0.0
+
+
+def jobsites_configured(cfg: dict, allow_ai: bool = True) -> dict[str, list[str]]:
+    """Canaux actifs par site : {"indeed": ["alertes e-mail", "connecteur"], …}."""
+    out: dict[str, list[str]] = {}
+    if email_alerts.configured(cfg["collect"]["email_alerts"]):
+        for site in SITES:
+            if cfg["collect"]["email_alerts"]["senders"].get(site):
+                out.setdefault(site, []).append("alertes e-mail")
+    if allow_ai and cfg["collect"]["indeed_connector"]["enabled"]:
+        out.setdefault("indeed", []).append("connecteur")
+    return out
+
+
+def check_jobsites(cfg: dict, allow_ai: bool = True, only: str | None = None) -> list[SiteOutcome]:
+    """LinkedIn et Indeed : récupère puis filtre les offres de chaque canal actif.
+    Les alertes e-mail passent en premier : leurs liens Indeed sont stables."""
+    active = jobsites_configured(cfg, allow_ai)
+    results = []
+    if any("alertes e-mail" in ch for s, ch in active.items() if only in (None, s)):
+        results += email_alerts.collect(cfg["collect"]["email_alerts"])
+    if "connecteur" in active.get("indeed", []) and only in (None, "indeed"):
+        results.append(indeed_connector.collect(cfg))
+    outcomes: dict[str, SiteOutcome] = {}
+    for res in results:
+        if only not in (None, res.site):
+            continue
+        out = outcomes.setdefault(res.site, SiteOutcome(res.site, SITES[res.site]))
+        kept = filter_jobs(res.jobs, cfg, trust_location=res.trust_location)
+        for j in kept:
+            j.source = out.label
+        out.total += len(res.jobs)
+        out.relevant += kept
+        out.cost_usd += res.cost_usd
+        out.note = out.note or res.note
+        if res.error:
+            out.errors.append(res.error)
+    for out in outcomes.values():
+        out.relevant.sort(key=lambda j: (j.score, j.posted or ""), reverse=True)
+    return list(outcomes.values())
 
 
 def api_label(outcome_or_type) -> str:
