@@ -47,6 +47,10 @@ def _extract_json(text: str):
 # Le modèle réel est donc relevé dans la réponse (modelUsage) et affiché.
 COLLECT, DISCOVERY = "collect", "discovery"
 MIN_CALL_BUDGET_USD = 0.03      # en dessous, un appel n'a pas de quoi aboutir : reporté
+# L'IA lit des pages écrites par des inconnus : elle n'a que le web. Sans `--tools`, elle
+# garderait la lecture de fichiers et les commandes, dans un dossier qui contient .env, et
+# sans `--strict-mcp-config` les connecteurs du compte. (Une question coûte aussi moins cher.)
+WEB_ONLY = ["--strict-mcp-config", "--tools", "WebSearch", "WebFetch", "--allowedTools", "WebSearch", "WebFetch"]
 CAP_REACHED = "plafond IA du run atteint (reporté au prochain run)"
 TIMED_OUT = "IA : délai dépassé"
 _run = {}
@@ -114,6 +118,12 @@ def _command(prompt: str, ai_cfg: dict, budget: float, output: str, tools: list[
     return cmd
 
 
+def _charge_lost(budget: float):
+    """Réponse jamais reçue (délai dépassé) : son coût réel est inconnu, mais l'appel a eu
+    lieu. Compté au maximum, pour que le budget de la nuit ne puisse pas être dépassé."""
+    _run["spent"][_run["purse"]] += budget
+
+
 def _account(outer: dict) -> float:
     """Ajoute le coût et les modèles d'une réponse au suivi du run ; retourne le coût."""
     cost = float(outer.get("total_cost_usd") or 0.0)
@@ -131,12 +141,14 @@ def _call(prompt: str, ai_cfg: dict, budget_usd: float, label: str, whole: bool 
     budget = _budget(budget_usd, label, whole)
     if budget is None:
         return None, 0.0, CAP_REACHED, False
-    cmd = _command(prompt, ai_cfg, budget, "json", ["--allowedTools", "WebSearch", "WebFetch"])
+    cmd = _command(prompt, ai_cfg, budget, "json", WEB_ONLY)
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=ai_cfg["timeout_seconds"])
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=ai_cfg["timeout_seconds"],
+                                stdin=subprocess.DEVNULL)
         outer = json.loads(result.stdout)
     except subprocess.TimeoutExpired as e:
-        logging.warning(f"claude -p timed out: {e}")
+        logging.warning(f"claude -p : pas de réponse après {e.timeout:.0f} s ({label or 'appel IA'})")
+        _charge_lost(budget)
         return None, 0.0, TIMED_OUT, True
     except Exception as e:
         logging.warning(f"claude -p failed: {e}")
@@ -205,6 +217,7 @@ def call_tool(tools: list[str], calls: list[dict], ai_cfg: dict, budget_usd: flo
     except subprocess.TimeoutExpired as e:      # les réponses déjà reçues sont gardées
         out, error = e.stdout or "", TIMED_OUT
         out = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
+        _charge_lost(budget)
     except OSError as e:
         logging.warning(f"claude -p failed: {e}")
         return ToolRun([], {}, 0.0, f"IA : {e.__class__.__name__}")

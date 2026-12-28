@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Iterable
 
 from core.countries import country_names
@@ -11,9 +12,10 @@ _NON_ALNUM = re.compile(r"[^\w]+", re.UNICODE)
 
 
 def norm(s: str) -> str:
-    """Casse, accents conservés, ponctuation → espaces : « Data-Engineering »
-    et « data engineering » deviennent comparables."""
-    return f" {_NON_ALNUM.sub(' ', (s or '').casefold()).strip()} "
+    """Casse, accents et ponctuation retirés : « Data-Engineering » et « data engineering »,
+    « Montréal » et « Montreal, QC » deviennent comparables."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", (s or "").casefold()) if not unicodedata.combining(c))
+    return f" {_NON_ALNUM.sub(' ', plain).strip()} "
 
 
 def contains(haystack_norm: str, term: str) -> bool:

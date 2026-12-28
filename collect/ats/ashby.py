@@ -24,7 +24,8 @@ class Ashby(Provider):
                 location=join_location(j.get("location"), *secondary),
                 posted=(j.get("publishedAt") or "")[:10] or None,
                 description=(j.get("descriptionPlain") or strip_html(j.get("descriptionHtml")))[:3000],
-                remote=j.get("isRemote"),
+                # isRemote est vrai aussi pour un poste hybride, qui demande d'être sur place
+                remote=j["workplaceType"] == "Remote" if j.get("workplaceType") else j.get("isRemote"),
                 extra={"id": str(j.get("id", ""))},
             ))
         return jobs

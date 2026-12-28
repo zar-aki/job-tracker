@@ -13,7 +13,7 @@ ces connecteurs sont couverts par des tests sur réponses simulées."""
 import re
 from urllib.parse import quote, urlsplit
 
-from .base import Board, FetchError, Job, join_location, strip_html
+from .base import Board, FetchError, Job, join_location, read_queries, strip_html
 from .registry import Provider, register
 
 MAX_PAGES = 20
@@ -81,19 +81,13 @@ class Icims(Provider):
     # --- classique
     def _classic(self, token: str, http, queries) -> list[Job]:
         base = f"https://{token}.icims.com"
-        jobs, seen = [], set()
-        for kw in (queries or [""]):
-            for page in range(MAX_PAGES):
-                url = f"{base}/jobs/search?pr={page}&in_iframe=1&schemaId=&o="
-                if kw:
-                    url += f"&searchKeyword={quote(kw)}&searchRelation=keyword_all"
-                _, html = http.get_text(url)
-                new = [j for j in parse_search(html, base) if j.url not in seen]
-                if not new:
-                    break
-                seen.update(j.url for j in new)
-                jobs += new
-        return jobs
+
+        def page(kw, n):
+            url = f"{base}/jobs/search?pr={n}&in_iframe=1&schemaId=&o="
+            if kw:
+                url += f"&searchKeyword={quote(kw)}&searchRelation=keyword_all"
+            return parse_search(http.get_text(url)[1], base)
+        return read_queries(page, queries, MAX_PAGES)
 
     # --- Jibe
     def _jibe(self, base: str, http, queries) -> list[Job]:

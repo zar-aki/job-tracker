@@ -115,7 +115,11 @@ def evaluate(company: dict, cfg: dict, http: Http, allow_ai: bool = True,
                     res.board, best_ats, located = loc.board.to_dict(), loc.board.ats, True
             # jamais de navigateur sur une page qui refuse les robots
             if learn and not res.blocked and not quality.satisfactory(best_ats, res.jobs):
-                got = learn_recipe(company, http, queries_for(cfg))
+                try:
+                    got = learn_recipe(company, http, queries_for(cfg))
+                except Exception:            # page au contenu imprévu : ne pas perdre la recherche déjà payée
+                    logging.exception(f"{company['name']}: apprentissage par navigateur interrompu")
+                    got = None
                 if got and got.jobs and quality.better(got.board["type"], got.jobs, best_ats, res.jobs):
                     logging.info(f"{company['name']}: recette apprise par navigateur retenue")
                     res.status, res.error, res.jobs, res.needs_ai = "ok", None, got.jobs, False
@@ -317,15 +321,19 @@ def add_company(url: str, name: str | None, cfg: dict, http: Http,
     Retourne (entreprise, résultat du contrôle, créée ?) — False si déjà suivie
     (par le bot : elle est alors gardée définitivement)."""
     company = store.new_company(url, name, added_by=added_by)
+    outcome = Outcome(CheckResult())
+
+    def keep(companies):                     # déjà suivie : pas de contrôle, il peut être payant
+        live = store.find(companies, company["url"])
+        if live and live["added_by"] == store.AUTO:
+            live["added_by"], outcome.kept = added_by, True
+        return live
+    live = store.mutate(keep, cfg)
+    if live:
+        return live, outcome, False
     outcome = evaluate(company, cfg, http)
     record(company, outcome)
-
-    def save(companies):
-        live, created = store.add_company_obj(companies, company)
-        if not created and live["added_by"] == store.AUTO:
-            live["added_by"], outcome.kept = added_by, True
-        return live, created
-    live, created = store.mutate(save)
+    live, created = store.mutate(lambda cs: store.add_company_obj(cs, company))
     return live, outcome, created
 
 

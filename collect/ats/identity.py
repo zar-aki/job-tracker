@@ -8,9 +8,8 @@ import html
 import re
 import unicodedata
 from typing import Optional
-from urllib.parse import urlsplit
 
-from .base import Board, FetchError
+from .base import Board, FetchError, registrable
 
 STOP = {"inc", "llc", "ltd", "limited", "corp", "corporation", "company", "co", "sa", "sas", "se", "ag",
         "group", "groupe", "plc", "gmbh", "bv", "nv", "technologies", "technology", "tech", "labs", "lab",
@@ -55,14 +54,6 @@ def same_name(a: str, b: str) -> bool:
     short, long_ = sorted((wa, wb), key=len)
     return (len("".join(short)) >= 4 and long_[:len(short)] == short
             and all(w in DESCRIPTORS for w in long_[len(short):]))
-
-
-def registrable(url_or_host: str) -> str:
-    host = urlsplit(url_or_host).netloc if "//" in url_or_host else url_or_host
-    parts = host.lower().split(":")[0].split(".")
-    if len(parts) >= 3 and parts[-2] in ("co", "com", "gouv", "gov", "ac", "org") and len(parts[-1]) == 2:
-        return ".".join(parts[-3:])
-    return ".".join(parts[-2:])
 
 
 def _title(text: str) -> str:

@@ -4,7 +4,6 @@ Les sites Phenom sont servis sur le domaine de l'entreprise. La page de
 recherche contient `phApp.ddo` (identifiant du site `refNum`, langue) et
 interroge `POST {origine}/widgets` (ddoKey « refineSearch »), qui accepte
 jusqu'à 100 offres par page sans session."""
-import json
 import re
 from urllib.parse import urlsplit
 

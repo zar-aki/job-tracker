@@ -13,7 +13,7 @@ import time
 from collections import Counter
 from urllib.parse import unquote, urlsplit
 
-from .base import Board, FetchError, Job
+from .base import Board, FetchError, Job, registrable
 from .registry import PROVIDERS, Provider, register
 
 MIN_JOBS = 3
@@ -28,7 +28,6 @@ _JOB_PATH = re.compile(
     r"/(?:[^?#]*/)?(?P<slug>[^/?#]*[a-z][^/?#]{4,})/?$", re.I)
 _ID_TAIL = re.compile(r"[-_](?:(?:r|req|jr|job)[-_]?)?\d{3,}$|^\d+[-_]?", re.I)
 _SITEMAP_HINT = re.compile(r"job|career|offre|emploi|position|vacanc|posting", re.I)
-_NS = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
 
 
 def _origin(url: str) -> str:
@@ -68,7 +67,7 @@ def _job_urls(entries, site: str) -> list[tuple[str, str | None]]:
     """Fiches d'offres du même site, regroupées sous le préfixe le plus fréquent
     (élimine les pages isolées qui ressemblent à une offre par hasard)."""
     cands = [(u, m) for u, m in entries
-             if _JOB_PATH.search(u) and urlsplit(u).netloc.endswith(site)
+             if _JOB_PATH.search(u) and registrable(u) == site
              and len(re.findall(r"[^\W\d]{2,}", title_from_url(u))) >= 1]  # titre lisible requis
     if not cands:
         return []
@@ -78,7 +77,7 @@ def _job_urls(entries, site: str) -> list[tuple[str, str | None]]:
 
 def find_job_urls(page_url: str, http) -> list[tuple[str, str | None]]:
     origin = _origin(page_url)
-    site = ".".join(urlsplit(page_url).netloc.split(".")[-2:])
+    site = registrable(page_url)
     roots = []
     try:
         _, robots = http.get_text(origin + "/robots.txt")

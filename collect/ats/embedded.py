@@ -11,9 +11,8 @@ from __future__ import annotations
 
 import json
 import re
-from urllib.parse import urljoin
 
-from .base import Board, Job, join_location, strip_html
+from .base import Board, Job, absolute, join_location, strip_html
 from .registry import Provider, register
 
 MIN_ITEMS = 3
@@ -100,12 +99,14 @@ def _to_job(d: dict, page_url: str) -> Job | None:
     if not isinstance(url, str):
         slug = _first(d, SLUG_KEYS)
         if isinstance(slug, str):
-            url = urljoin(page_url.rstrip("/") + "/", slug)
+            url = absolute(page_url.rstrip("/") + "/", slug)
         elif jid is not None:
             url = f"{page_url.split('#')[0]}#job-{jid}"   # pas d'URL de fiche : identifiant stable
         else:
             return None
-    url = urljoin(page_url, url)
+    url = absolute(page_url, url)
+    if not url:
+        return None
     posted = _first(d, ("postedDate", "datePosted", "posted_at", "publishedAt", "published_at", "createdAt"))
     desc = _first(d, ("description", "descriptionPlain", "summary", "shortDescription", "teaser"))
     return Job(title=title, url=url, location=_loc_text(_first(d, LOC_KEYS)),

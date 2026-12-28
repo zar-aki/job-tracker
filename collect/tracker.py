@@ -8,6 +8,7 @@ from typing import Optional
 
 from collect import ats
 from collect.ats import Board, FetchError, Http, Job
+from collect.ats.base import Partial
 from collect.quality import tier
 
 
@@ -28,10 +29,10 @@ class CheckResult:
 
     @property
     def complete(self) -> bool:
-        """Toutes les offres en ligne sont-elles là ? Sinon (panne, premières pages
-        seulement, page lue par l'IA), une offre absente n'a pas forcément été retirée."""
+        """Toutes les offres en ligne sont-elles là ? Sinon (panne, liste trop longue,
+        premières pages seulement, page lue par l'IA), une offre absente n'a pas forcément été retirée."""
         source = self.board["type"] if self.board else None
-        return (self.status == "ok" and (tier(source) == "A" or source == "sitemap")
+        return (self.status == "ok" and not isinstance(self.jobs, Partial) and (tier(source) == "A" or source == "sitemap")
                 and (bool(self.jobs) or source not in WEAK))
 
 

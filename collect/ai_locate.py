@@ -14,6 +14,7 @@ from typing import Optional
 
 from collect import ats
 from collect.ats import Board, FetchError, Job
+from collect.ats.base import absolute
 from core.claude_query import TIMED_OUT, ask_json
 
 MAX_URLS = 3
@@ -83,7 +84,7 @@ def locate(name: str, url: Optional[str], cfg: dict, http, queries=None) -> Loca
                                label=name, whole=True)
     loc = Located(cost=cost, error=err, attempted=not err or cost > 0 or err == TIMED_OUT)
     urls = data.get("job_board_urls") if isinstance(data, dict) else data if isinstance(data, list) else []
-    loc.urls = [u for u in (urls or []) if isinstance(u, str) and u.startswith("http")][:MAX_URLS]
+    loc.urls = [u for u in (urls or []) if isinstance(u, str) and absolute("", u).startswith("http")][:MAX_URLS]
     pending = None    # ATS reconnu dans l'adresse mais momentanément indisponible (429, 5xx)
     for u in loc.urls:
         try:

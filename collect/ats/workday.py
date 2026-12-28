@@ -3,7 +3,7 @@ import time
 from typing import Optional
 from urllib.parse import quote
 
-from .base import Board, FetchError, Job
+from .base import Board, FetchError, Job, registrable
 from .registry import Provider, register
 
 PAGE, MAX_JOBS = 20, 400
@@ -151,7 +151,7 @@ def owned_by(org: str, tenant: str, name: Optional[str], site_url: str) -> bool:
     """Le tenant est-il celui de l'entreprise ? La raison sociale des offres fait foi
     (« 609 Salesforce Taiwan Ltd. » → Salesforce ; un homonyme est écarté) ; à défaut,
     le tenant doit être le nom complet de l'entreprise ou le libellé de son domaine."""
-    from .identity import key, registrable, words
+    from .identity import key, words
     full = key(name) if name else ""
     label = registrable(site_url).split(".")[0] if site_url else ""
     if org:

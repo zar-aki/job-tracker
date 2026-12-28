@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 from datetime import date
 
+from collect.ats.base import absolute
 from collect.ats.identity import same_name
 from core.claude_query import ask
 
@@ -76,7 +77,7 @@ def discover_companies(cfg: dict, known_names: set[str],
             logging.info(f"Découverte : {name!r} ignorée, déjà connue sous {dup!r}")
             continue
         url, reason = item.get("careers_url"), item.get("reason")
-        found.append({"name": name, "careers_url": url if isinstance(url, str) and url.startswith("http") else None,
+        found.append({"name": name, "careers_url": url if isinstance(url, str) and absolute("", url).startswith("http") else None,
                       "reason": str(reason).strip()[:120] if reason else None})
     error = ("délai dépassé (IA)" if res.timed_out else "erreur claude -p") if res.error and not found else None
     return found[:max_new], res.cost_usd, error

@@ -8,7 +8,7 @@
   /help
 
 Une URL collée seule (ou plusieurs, une par ligne) équivaut à /add.
-Seul TELEGRAM_CHAT_ID est autorisé. Deux modes : `process_pending()` (appelé au
+Seul TELEGRAM_CHAT_ID est autorisé. Deux modes : `process_updates()` (appelé au
 début du run quotidien) et `listen()` (long polling, processus dédié)."""
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import date
 
 import requests
@@ -23,7 +24,7 @@ import requests
 from core import claude_query
 from core import company_store as store
 from pipeline import service
-from telegram_bot.notify import TELEGRAM_CHAT_ID, TELEGRAM_TOKEN, escape_md, mask, send_telegram
+from telegram_bot.notify import TELEGRAM_CHAT_ID, TELEGRAM_TOKEN, escape_md, mask, md_link, send_telegram
 
 OFFSET_PATH = os.path.join(store.DATA_DIR, "telegram_offset.json")
 URL_RE = re.compile(r"https?://\S+")
@@ -40,7 +41,7 @@ STATUS_ICON = {"ok": "✅", "error": "⚠️", "unsupported": "❓", None: "⏳"
 
 
 def _jobs_preview(jobs, limit=8) -> list[str]:
-    lines = [f"• [{escape_md(j.title[:70], link=True)}]({j.url}) — {escape_md(j.location or '?')}"
+    lines = [f"• {md_link(j.title[:70], j.url)} — {escape_md(j.location or '?')}"
              for j in jobs[:limit]]
     if len(jobs) > limit:
         lines.append(f"… et {len(jobs) - limit} autre(s)")
@@ -130,6 +131,7 @@ def cmd_check(args: str, cfg: dict, http) -> str:
     if not c:
         return "Usage : /check <numéro|nom> (voir /list), /check linkedin ou /check indeed"
     outcome = service.evaluate(c, cfg, http)
+    service.save_search(c, outcome)          # recherche d'accès payée : ne pas la repayer cette nuit
     res = outcome.result
     if res.status != "ok":
         return f"⚠️ {escape_md(c['name'])} : {escape_md(res.error or res.status)}"
@@ -164,9 +166,12 @@ def handle_message(text: str, cfg: dict, http) -> str | None:
     if not text:
         return None
     if not text.startswith("/"):
-        return cmd_add(text, cfg, http) if URL_RE.search(text) else HELP
-    cmd, _, args = text[1:].partition(" ")
-    cmd = cmd.split("@")[0].lower()
+        if not URL_RE.search(text):
+            return HELP
+        cmd, args = "add", text
+    else:
+        cmd, args = (re.split(r"\s+", text[1:], maxsplit=1) + [""])[:2]
+        cmd = cmd.split("@")[0].lower()
     if cmd in ("start", "help"):
         return HELP
     handler = COMMANDS.get(cmd)
@@ -229,5 +234,4 @@ def listen(cfg: dict, http):
             process_updates(cfg, http, timeout=50)
         except requests.RequestException as e:
             logging.warning(f"Telegram indisponible : {mask(str(e))}")
-            import time
             time.sleep(10)

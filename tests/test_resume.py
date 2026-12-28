@@ -89,7 +89,7 @@ class Resume(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["bot"]), mock.patch.object(daily, "load_config", return_value=self.cfg), \
                 mock.patch.object(daily, "Http", return_value=self.http), \
                 mock.patch.object(daily, "send_telegram", side_effect=send or self.sent.append):
-            daily.main()
+            daily.main(daily.parse_args())
 
     def run_nights(self, n):
         for _ in range(n):

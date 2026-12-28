@@ -23,7 +23,10 @@ AUTO = "auto"            # `added_by` d'une entreprise ajoutée par le bot
 
 def normalize_url(url: str) -> str:
     """Clé de déduplication : schéma/hôte en minuscules, sans fragment ni « / » final."""
-    u = urlsplit(url.strip())
+    try:
+        u = urlsplit(url.strip())
+    except ValueError:
+        raise ValueError(f"adresse mal formée : {url}") from None
     path = u.path.rstrip("/")
     return urlunsplit((u.scheme.lower() or "https", u.netloc.lower(), path, u.query, ""))
 
@@ -44,9 +47,10 @@ def default_name(url: str) -> str:
 
 
 def new_company(url: str, name: str | None = None, added_by: str = "config") -> dict:
+    url = normalize_url(url)
     return {
         "name": (name or default_name(url)).strip(),
-        "url": normalize_url(url),
+        "url": url,
         "added_at": date.today().isoformat(),
         "added_by": added_by,
         "ats": None,              # {"type": "greenhouse", "params": {...}} une fois détecté

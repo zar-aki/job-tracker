@@ -1,48 +1,83 @@
 #!/bin/bash
-set -e
+# Installation : dépendances, fichier .env, tâche de nuit (cron).
+# Peut être relancé sans risque, par exemple après une mise à jour ou si le dossier a bougé.
+set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-# Utilise le python3 de l'environnement courant (ex: miniconda) plutôt que
-# /usr/bin/python3, car cron a un PATH minimal qui ne le trouverait pas et
-# /usr/bin/python3 n'a pas les dépendances installées par pip3 ci-dessous.
-PYTHON_BIN="$(command -v python3)"
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$DIR"
 
 echo "=== Installation des dépendances ==="
-"$PYTHON_BIN" -m pip install -r "$SCRIPT_DIR/requirements.txt"
+# Le python3 courant (miniconda par exemple), ou l'environnement .venv s'il a déjà été créé.
+PYTHON="$(command -v python3 || true)"
+if [ -x "$DIR/.venv/bin/python3" ]; then PYTHON="$DIR/.venv/bin/python3"; fi
+if [ -z "$PYTHON" ] || ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+    echo "❌ Python 3.10 ou plus récent est nécessaire (trouvé : $("${PYTHON:-false}" --version 2>/dev/null || echo aucun))."
+    exit 1
+fi
+if ! "$PYTHON" -m pip install -r requirements.txt; then
+    # Debian, Ubuntu et Raspberry Pi OS récents refusent pip en dehors d'un environnement dédié
+    echo "→ Nouvel essai dans un environnement réservé au bot (.venv)"
+    if ! "$PYTHON" -m venv .venv; then
+        rm -rf .venv
+        echo "❌ Il manque un paquet : sudo apt install python3-venv, puis relance ./setup.sh"
+        exit 1
+    fi
+    PYTHON="$DIR/.venv/bin/python3"
+    "$PYTHON" -m pip install -r requirements.txt
+fi
 
 echo ""
 echo "=== Configuration ==="
-if [ ! -f "$SCRIPT_DIR/.env" ]; then
-    cp "$SCRIPT_DIR/.env.example" "$SCRIPT_DIR/.env"
+if [ ! -f .env ]; then
+    cp .env.example .env
+    chmod 600 .env
     echo "⚠️  Fichier .env créé. Remplis-le avant de continuer :"
-    echo "   nano $SCRIPT_DIR/.env"
-    echo ""
+    echo "   nano $DIR/.env"
 fi
-
-mkdir -p "$SCRIPT_DIR/data" "$SCRIPT_DIR/logs"
-
-echo "=== Vérification de la commande claude (repli IA, facultatif) ==="
-if ! command -v claude >/dev/null 2>&1; then
-    echo "⚠️  La commande 'claude' n'est pas trouvée dans le PATH."
-    echo "   Sans elle, seules les entreprises gratuites sont lues. Si elle est installée ailleurs : ai.claude_bin dans config.local.yaml."
-else
-    echo "✅ claude trouvé : $(command -v claude)"
-fi
+mkdir -p data logs
 
 echo ""
-echo "=== Ajout du cron job (1h00 chaque matin) ==="
-CRON_CMD="0 1 * * * cd $SCRIPT_DIR && $PYTHON_BIN job_alert_bot.py >> $SCRIPT_DIR/logs/job_alert.log 2>&1"
-EXISTING=$(crontab -l 2>/dev/null || true)
+echo "=== Outils facultatifs ==="
+# cron a un PATH minimal : sans leur dossier, l'IA et le navigateur seraient ignorés la nuit
+CRON_PATH=""
+for tool in claude node; do
+    if found="$(command -v "$tool")"; then
+        echo "✅ $tool trouvé : $found"
+        folder="$(dirname "$found")"
+        case ":$CRON_PATH:" in *":$folder:"*) ;; *) CRON_PATH="$CRON_PATH$folder:" ;; esac
+    elif [ "$tool" = claude ]; then
+        echo "⚠️  'claude' introuvable : seules les entreprises gratuites seront lues."
+        echo "   S'il est installé ailleurs : ai.claude_bin dans config.local.yaml."
+    else
+        echo "⚠️  'node' introuvable : pas d'apprentissage par navigateur (voir README)."
+    fi
+done
+CRON_PATH="$CRON_PATH/usr/local/bin:/usr/bin:/bin"
 
-if echo "$EXISTING" | grep -qF "$SCRIPT_DIR/job_alert_bot.py"; then
-    echo "⚠️  Un cron pour job_alert_bot.py existe déjà, ignoré."
-else
-    (echo "$EXISTING"; echo "$CRON_CMD") | crontab -
-    echo "✅ Cron ajouté : $CRON_CMD"
+echo ""
+echo "=== Tâche de nuit (cron) ==="
+if ! command -v crontab >/dev/null; then
+    echo "❌ 'crontab' introuvable : installe cron (sudo apt install cron), puis relance ./setup.sh"
+    exit 1
 fi
+CURRENT="$(crontab -l 2>/dev/null || true)"
+# Lignes déjà posées pour ce dossier (toutes les écritures passées) : remplacées par une seule,
+# à la même heure. En avoir deux enverrait chaque offre en double.
+is_mine() { awk -v dir="$DIR" '
+    /^[[:space:]]*#/ || !/job_alert_bot\.py/ || /--listen/ { next }
+    index($0, "cd " dir " ") || index($0, "cd \"" dir "\" ") || index($0, dir "/job_alert_bot.py")' ; }
+MINE="$(is_mine <<<"$CURRENT")"
+WHEN="$(head -n1 <<<"$MINE" | awk '/^@/ { print $1; next } NF { print $1, $2, $3, $4, $5 }')"
+WHEN="${WHEN:-0 1 * * *}"
+COMMAND="cd \"$DIR\" && PATH=\"$CRON_PATH\" \"$PYTHON\" job_alert_bot.py >> logs/job_alert.log 2>&1"
+OTHERS="$CURRENT"
+if [ -n "$MINE" ]; then OTHERS="$(grep -vxF "$MINE" <<<"$CURRENT" || true)"; fi
+printf '%s\n' ${OTHERS:+"$OTHERS"} "$WHEN ${COMMAND//%/\\%}" | crontab -
+echo "✅ Une seule tâche, à l'horaire « $WHEN » (minute heure jour mois jour-de-semaine)"
 
 echo ""
 echo "=== Terminé ==="
-echo "Teste manuellement : $PYTHON_BIN $SCRIPT_DIR/job_alert_bot.py"
-echo "Écoute des commandes Telegram en continu (facultatif) : $PYTHON_BIN $SCRIPT_DIR/job_alert_bot.py --listen"
+BOT="\"$PYTHON\" \"$DIR/job_alert_bot.py\""
+echo "Essai sans rien envoyer : $BOT --dry-run --no-ai"
+echo "Première nuit dès maintenant : $BOT"
+echo "Commandes Telegram en continu (facultatif) : $BOT --listen"

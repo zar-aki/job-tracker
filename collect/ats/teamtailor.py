@@ -1,12 +1,9 @@
 import re
 import xml.etree.ElementTree as ET
-
 from urllib.parse import urlsplit
 
 from .base import Board, FetchError, Job, strip_html
 from .registry import Provider, register
-
-_ns = {"tt": "https://teamtailor.com/locations"}
 
 
 @register
@@ -41,7 +38,7 @@ class Teamtailor(Provider):
                 url=g("link"),
                 location=", ".join(dict.fromkeys(cities)),
                 description=strip_html(g("description")),
-                remote=True if g("remoteStatus") in ("fully", "hybrid") else None,
+                remote=True if g("remoteStatus") == "fully" else None,       # « hybrid » : sur place en partie
                 extra={"id": (re.search(r"/jobs/(\d+)", g("link")) or [None, ""])[1]},
             ))
         return jobs

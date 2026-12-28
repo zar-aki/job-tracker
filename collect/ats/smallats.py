@@ -3,12 +3,13 @@
 * HiBob : GET https://{x}.careers.hibob.com/api/job-ad (en-tête
   `companyidentifier: {x}`, comme la page publique).
 * Kula : GET careers.kula.ai/api/internal/ats_job_posts?accountName={x}.
-* Njoyn (CGI…) : tableau HTML de `xweb.asp?CLID={id}&page=joblisting`."""
+* Njoyn (CGI…) : tableau HTML de `xweb.asp?CLID={id}&page=joblisting`, les 50 offres les
+  plus récentes (les pages suivantes et la recherche ne sont pas servies aux robots)."""
 import html as htmllib
 import re
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
-from .base import Board, FetchError, Job, join_location, strip_html
+from .base import Board, FetchError, Job, Partial, join_location, read_pages, strip_html
 from .registry import Provider, register
 
 
@@ -81,7 +82,8 @@ class Njoyn(Provider):
             jobs.append(Job(title=strip_html(m.group("title")), url=base + htmllib.unescape(m.group("href")),
                             location=join_location(strip_html(m.group("city")), strip_html(m.group("country"))),
                             extra={"id": m.group("id")}))
-        return jobs
+        more = re.search(r"Page 1 of (\d+)", text)
+        return Partial(jobs) if more and int(more.group(1)) > 1 else jobs
 
 
 @register
@@ -116,14 +118,14 @@ class AdpWfn(Provider):
 
 
 _PX_ITEM = re.compile(r'<a[^>]+class="results-list__item-title--link"[^>]*href="(?P<href>/[^"]+/job/(?P<id>[\w-]+))"[^>]*>'
-                      r'(?P<title>.*?)</a>(?P<rest>.*?)(?=results-list__item-title--link|</ul>)', re.I | re.S)
+                      r'(?P<title>.*?)</a>', re.I | re.S)
 _PX_LOC = re.compile(r'results-list__item-street--label">(.*?)</span>', re.I | re.S)
 
 
 @register
 class ParadoxSites(Provider):
     """Sites carrières hébergés par Paradox (cdn.sites.paradox.ai) :
-    `{site}/jobs/page/N`, fiches `/{intitulé}/job/{id}` (HTML serveur)."""
+    `{site}/jobs/page/N[?keyword=…]`, fiches `/{intitulé}/job/{id}` (HTML serveur)."""
     name, label = "paradox", "Paradox (site carrières)"
     MAX_PAGES = 40
 
@@ -135,21 +137,21 @@ class ParadoxSites(Provider):
 
     def fetch(self, board: Board, http, queries=None):
         base = board.params["base"]
-        jobs, seen = [], set()
-        for page in range(1, self.MAX_PAGES + 1):
-            _, text = http.get_text(f"{base}/jobs/page/{page}")
-            new = 0
-            for m in _PX_ITEM.finditer(text):
-                if m.group("id") in seen:
-                    continue
-                seen.add(m.group("id"))
-                new += 1
-                loc = _PX_LOC.search(m.group("rest"))
-                jobs.append(Job(title=strip_html(m.group("title")), url=base + m.group("href"),
-                                location=strip_html(loc.group(1)) if loc else "", extra={"id": m.group("id")}))
-            if not new:
-                break
-        return jobs
+
+        def page(query, n):
+            path = f"/jobs/page/{n + 1}" if n or not query else "/jobs"
+            return self.parse(http.get_text(base + path + (f"?keyword={quote(query)}" if query else ""))[1], base)
+        return read_pages(page, queries, self.MAX_PAGES)
+
+    def parse(self, text: str, base: str) -> list[Job]:
+        jobs, items = {}, list(_PX_ITEM.finditer(text))
+        for i, m in enumerate(items):            # le lien peut être répété pour une même offre
+            loc = _PX_LOC.search(text, m.end(), items[i + 1].start() if i + 1 < len(items) else len(text))
+            place = strip_html(loc.group(1)) if loc else ""
+            job = jobs.setdefault(m.group("id"), Job(title=strip_html(m.group("title")), url=base + m.group("href"),
+                                                     location=place, extra={"id": m.group("id")}))
+            job.location = job.location or place
+        return list(jobs.values())
 
 
 @register
@@ -200,9 +202,15 @@ class Rippling(Provider):
         d = http.get_json(f"https://api.rippling.com/platform/api/ats/v1/board/{t}/jobs")
         if not isinstance(d, list):
             raise FetchError("Rippling : réponse inattendue", transient=False)
-        return [Job(title=(j.get("name") or "").strip(), url=j.get("url") or f"https://ats.rippling.com/{t}/jobs/{j.get('uuid')}",
-                    location=(j.get("workLocation") or {}).get("label", ""), extra={"id": j.get("uuid")})
-                for j in d if j.get("name")]
+        jobs = {}
+        for j in d:                              # une ligne par lieu pour une même offre
+            url = j.get("url") or f"https://ats.rippling.com/{t}/jobs/{j.get('uuid')}"
+            place = (j.get("workLocation") or {}).get("label") or ""
+            if url in jobs:
+                jobs[url].location += f" / {place}" if place else ""
+            elif j.get("name"):
+                jobs[url] = Job(title=j["name"].strip(), url=url, location=place, extra={"id": j.get("uuid")})
+        return list(jobs.values())
 
 
 @register

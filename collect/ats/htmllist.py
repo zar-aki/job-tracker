@@ -9,9 +9,9 @@ de pagination), ce qui suffit pour un suivi des nouveautés.
 import html as htmllib
 import re
 from collections import defaultdict
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
-from .base import FetchError, Board, Job, strip_html
+from .base import Board, FetchError, Job, absolute, registrable, strip_html
 from .registry import Provider, register
 from .sitemap import _JOB_PATH, title_from_url
 
@@ -37,13 +37,13 @@ def _prefix(path: str) -> str:
 def extract(text: str, url: str, prefix: str = None) -> tuple[str, list[Job]]:
     """(préfixe retenu, offres) — le groupe de liens d'offres le plus fourni."""
     from .learned import JOB_WORDS
-    site = ".".join(urlsplit(url).netloc.lower().split(".")[-2:])
+    site = registrable(url)
     groups: dict[str, dict[str, tuple]] = defaultdict(dict)
     for am in _A.finditer(text):
         href, inner = am.group(1), am.group(2)
-        full = urljoin(url, htmllib.unescape(href.strip()))
+        full = absolute(url, htmllib.unescape(href.strip()))
         u = urlsplit(full)
-        if not u.netloc.lower().endswith(site) or not (_JOB_PATH.search(u.path) or _ID_PATH.search(u.path)):
+        if registrable(full) != site or not (_JOB_PATH.search(u.path) or _ID_PATH.search(u.path)):
             continue
         head = _TITLED.search(inner) or _HEAD.search(inner)
         title = strip_html(head.group(1) if head else inner)
@@ -100,5 +100,5 @@ def _pager(text: str, url: str):
     m = _PAGER.search(text)
     if not m:
         return None
-    return urljoin(url, htmllib.unescape(m.group(1))).replace("{", "{{").replace("}", "}}") + "{n}" + \
+    return absolute(url, htmllib.unescape(m.group(1))).replace("{", "{{").replace("}", "}}") + "{n}" + \
         htmllib.unescape(m.group(2)).replace("{", "{{").replace("}", "}}")

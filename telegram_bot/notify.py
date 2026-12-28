@@ -14,11 +14,14 @@ load_dotenv(os.path.join(ROOT, ".env"))
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
-MAX_MESSAGE_LENGTH = 4096
+MAX_MESSAGE_LENGTH = 4000    # limite de Telegram : 4096, où un emoji compte double
 SEND_ATTEMPTS = 5
 BUDGETS = {"collect": "offres et accès gratuits", "discovery": "nouvelles entreprises"}
 MAX_NAMES = 15           # noms d'entreprises cités au plus dans une ligne du récapitulatif
 
+
+DAYS = "lundi mardi mercredi jeudi vendredi samedi dimanche".split()
+MONTHS = "janvier février mars avril mai juin juillet août septembre octobre novembre décembre".split()
 
 _MD_SPECIAL = re.compile(r"([_*`\[])")
 _MD_LINK_SPECIAL = re.compile(r"([_*`\[\]])")
@@ -27,6 +30,31 @@ _MD_LINK_SPECIAL = re.compile(r"([_*`\[\]])")
 def escape_md(text: str, link: bool = False) -> str:
     """Échappe le Markdown (legacy) de Telegram ; `link=True` pour un texte de lien."""
     return (_MD_LINK_SPECIAL if link else _MD_SPECIAL).sub(r"\\\1", text or "")
+
+
+def md_link(label: str, url: str) -> str:
+    """Lien Markdown. Une parenthèse ou une espace dans l'adresse couperait le lien."""
+    for char, code in ((" ", "%20"), ("(", "%28"), (")", "%29")):
+        url = url.replace(char, code)
+    return f"[{escape_md(label, link=True)}]({url})"
+
+
+def setup_problem() -> str | None:
+    """Pourquoi aucun message ne pourra partir (None : tout est prêt, ou Telegram ne répond
+    pas pour l'instant). Vérifié avant de commencer : sinon, la nuit entière serait faite et
+    payée pour rien, et recommencée le lendemain."""
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        return "TELEGRAM_TOKEN ou TELEGRAM_CHAT_ID manquant dans le fichier .env"
+    try:
+        status = requests.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getChat",
+                               json={"chat_id": TELEGRAM_CHAT_ID}, timeout=10).status_code
+    except requests.RequestException:
+        return None
+    if status in (401, 404):
+        return "Telegram refuse TELEGRAM_TOKEN : vérifie-le dans le fichier .env"
+    if status in (400, 403):
+        return "Telegram ne connaît pas TELEGRAM_CHAT_ID : vérifie-le dans le fichier .env, et écris d'abord un message à ton bot"
+    return None
 
 
 def mask(text: str) -> str:
@@ -68,30 +96,40 @@ def _retry_after(resp) -> float:
         return 10
 
 
-def send_telegram(message: str):
-    """Send a message to Telegram, splitting into chunks if it exceeds the 4096 char limit."""
-    if len(message) <= MAX_MESSAGE_LENGTH:
-        return [_send(message)]
-
-    lines = message.split("\n")
-    chunks = []
-    current = ""
+def _chunks(message: str) -> list[str]:
+    """Découpe un message trop long entre deux lignes ; une ligne à elle seule trop longue
+    (des dizaines d'entreprises en panne), entre deux mots."""
+    lines = []
+    for line in message.split("\n"):
+        while len(line) > MAX_MESSAGE_LENGTH:
+            cut = line.rfind(" ", 1, MAX_MESSAGE_LENGTH)
+            cut = cut if cut > 0 else MAX_MESSAGE_LENGTH
+            lines.append(line[:cut])
+            line = line[cut:].lstrip()
+        lines.append(line)
+    chunks, current = [], ""
     for line in lines:
         candidate = f"{current}\n{line}" if current else line
         if len(candidate) > MAX_MESSAGE_LENGTH:
             chunks.append(current)
-            current = line
-        else:
-            current = candidate
-    if current:
-        chunks.append(current)
+            candidate = line
+        current = candidate
+    return [c for c in chunks + [current] if c.strip()]      # Telegram refuse un message vide
 
+
+def send_telegram(message: str):
+    """Envoie un message, en plusieurs fois s'il dépasse la limite de Telegram."""
     sent = []
-    for i, chunk in enumerate(chunks):
+    for i, chunk in enumerate(_chunks(message)):
         if i:
             time.sleep(1)          # Telegram : environ un message par seconde et par conversation
         sent.append(_send(chunk))
     return sent
+
+
+def _names(names: list[str]) -> str:
+    """Les MAX_NAMES premiers noms : au-delà, une liste n'est plus lue."""
+    return ", ".join(names[:MAX_NAMES]) + (f" et {len(names) - MAX_NAMES} autre(s)" if len(names) > MAX_NAMES else "")
 
 
 def format_usage(usage: dict | None) -> list[str]:
@@ -105,7 +143,7 @@ def format_usage(usage: dict | None) -> list[str]:
     if parts:
         lines.append("💰 " + " · ".join(parts))
     if usage.get("skipped"):
-        lines.append("💸 Budget IA atteint, reporté à la prochaine nuit : " + escape_md(", ".join(usage["skipped"])))
+        lines.append("💸 Budget IA atteint, reporté à la prochaine nuit : " + escape_md(_names(usage["skipped"])))
     return lines
 
 
@@ -117,7 +155,8 @@ def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict
     `unreadable` : entreprises ajoutées par le bot et illisibles cette nuit (comptées,
     pas détaillées) ; `waiting` : entreprises payantes que l'IA relira un autre soir."""
     site_labels = {s.label for s in sites}
-    date_str = datetime.now().strftime("%A %d %B %Y").capitalize()
+    now = datetime.now()                     # sans strftime : en anglais sur un serveur sans langue installée
+    date_str = f"{DAYS[now.weekday()].capitalize()} {now.day} {MONTHS[now.month - 1]} {now.year}"
     lines = [f"🧭 *Job Alert — {len(jobs)} nouvelle(s) offre(s)*", f"📅 {date_str}", ""]
     if jobs:
         for i, j in enumerate(jobs, start=1):
@@ -125,7 +164,7 @@ def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict
             label = f"{title} — {j.company or j.source} — {j.location or '?'}"
             pct = f" · {round(j.score * 100)}%" if j.score < 1 else ""
             via = f" · via {j.source}" if j.source in site_labels else ""
-            lines.append(f"{i}. [{escape_md(label, link=True)}]({j.url}){pct}{via}")
+            lines.append(f"{i}. {md_link(label, j.url)}{pct}{via}")
     else:
         lines.append("Aucune nouvelle offre aujourd'hui.")
     lines += ["", f"🔎 {n_companies} entreprise(s) vérifiée(s)" + (f", dont {unreadable} illisible(s) cette nuit" if unreadable else "")]
@@ -140,10 +179,9 @@ def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict
         hits = [f"{escape_md(name)} ({n})" for name, n, _ in group if n]
         if group:
             lines.append(f"🌱 {len(group)} entreprise(s) ajoutée(s), {what}" + (
-                f", dont {len(hits)} avec une offre pour toi : {', '.join(hits[:MAX_NAMES])}" if hits else "")
-                + ("…" if len(hits) > MAX_NAMES else ""))
+                f", dont {len(hits)} avec une offre pour toi : {_names(hits)}" if hits else ""))
     if expired:
-        lines.append("🍂 Retirée(s), payante(s) et sans offre pour toi depuis longtemps : " + escape_md(", ".join(expired)))
+        lines.append("🍂 Retirée(s), payante(s) et sans offre pour toi depuis longtemps : " + escape_md(_names(expired)))
     if problems:
         lines.append("⚠️ À vérifier : " + escape_md("; ".join(problems)))
     lines += format_usage(usage)

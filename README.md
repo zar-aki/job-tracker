@@ -30,6 +30,20 @@ benchmark/     banc d'essai ; tests/ : tests unitaires sans réseau
 Dépendances autorisées : `core` ← tous ; `discovery`, `collect`, `match` ←
 `pipeline` ; `telegram_bot` → `pipeline` (jamais directement `collect`).
 
+## Installation
+
+Il faut Linux, Python 3.10 ou plus récent et cron. `claude` (pour l'IA) et `node` (pour le
+navigateur) sont facultatifs.
+
+```bash
+./setup.sh
+```
+
+Le script installe les dépendances (dans `.venv` si le système refuse `pip`), crée `.env` et programme
+la nuit à 1h00. Remplis ensuite `.env`, puis copie `config.yaml` en `config.local.yaml` et modifie la
+copie. Relance `./setup.sh` après une mise à jour ou si tu déplaces le dossier : il garde ton horaire et
+ne crée jamais deux tâches.
+
 ## Fonctionnement
 
 Chaque nuit (cron, 1h00 : voir `setup.sh`), dans cet ordre :
@@ -46,6 +60,11 @@ Chaque nuit (cron, 1h00 : voir `setup.sh`), dans cet ordre :
    celles du bot. Le message indique aussi les entreprises ajoutées ou retirées, les sources en
    échec et la dépense de chaque budget.
 
+**En cas de problème.** L'accès à Telegram est vérifié avant de commencer : rien n'est lu ni dépensé si
+le message ne peut pas partir. Une seule nuit à la fois : un second lancement s'arrête aussitôt. Une
+entreprise qui échoue n'arrête pas les autres. Si la nuit entière s'interrompt, tu reçois
+« ⚠️ Job Alert interrompu » avec la raison.
+
 Seules les étapes 4 et 5 et le connecteur Indeed utilisent l'IA. Ordre détaillé des tentatives pour
 une entreprise : [`docs/strategie_recuperation.html`](docs/strategie_recuperation.html).
 
@@ -55,7 +74,13 @@ Toutes lues chaque nuit, sans limite de nombre : celles de ta liste et celles qu
 lui-même, à commencer par un catalogue de 268 entreprises déjà lues sans IA par le banc d'essai.
 Il les garde même sans offre pour toi ce soir : les surveiller ne coûte rien, et une offre peut
 paraître demain. Une entreprise du catalogue qui n'a pas répondu est réessayée la nuit suivante, sauf
-si son site refuse les robots.
+si son site refuse les robots. Si ses offres ne s'affichent que dans un navigateur (Renault,
+Spotify…), le bot apprend une fois où les lire, gratuitement ; en cas d'échec, il réessaie une semaine
+plus tard.
+
+**Très longues listes** (Safran : 4 393 offres). Le bot lit les 200 à 800 offres les plus récentes,
+puis cherche chacun de tes mots-clés sur le site. Exception : CGI, dont seules les 50 dernières
+offres sont accessibles aux robots.
 
 ### Entreprises payantes
 
@@ -87,8 +112,8 @@ fois. Le bot cherche donc d'abord à les rendre gratuites :
   elle reste, même si aucun accès gratuit n'est jamais trouvé.
 - **Tes entreprises** ne sont jamais retirées. `/remove` écarte définitivement une entreprise du bot ;
   `/add` avec son adresse la garde définitivement.
-- **Tri plus strict** pour les entreprises du bot : le titre doit correspondre et le lieu citer une de
-  tes villes ou un de tes pays.
+- **Tri plus strict** pour les entreprises du bot : en plus du tri habituel (une de tes villes, ou
+  télétravail), le titre doit correspondre et le lieu citer une de tes villes ou un de tes pays.
 
 `discovery.auto: false` désactive tout l'élargissement.
 
@@ -104,6 +129,9 @@ Chaque nuit dispose de deux budgets IA séparés : ce qui reste de l'un ne passe
 - 0 = aucune dépense, `null` = pas de limite. `--no-ai` : une nuit sans aucune IA.
 - La **notation** des offres est gratuite, sauf pour les pages lues par l'IA, qui les note dans le
   même appel.
+- Un appel interrompu (délai dépassé) est compté à son prix maximum, pour ne pas dépasser le budget.
+- L'IA n'a accès qu'à la recherche web et à la lecture de pages (et au connecteur Indeed s'il est
+  activé), jamais aux fichiers ni aux commandes de la machine.
 - Ancien réglage `max_budget_usd_run` : encore accepté, et réparti à parts égales. Remplace-le par les
   deux ci-dessus dans ton `config.local.yaml`.
 
@@ -125,9 +153,9 @@ lien y est déjà. Si le lien est nouveau mais que titre, entreprise et lieu son
 | y est toujours, avec l'ancien lien | deux postes distincts | envoie |
 
 Une nuit où le site est en panne ne compte pas comme une disparition. Quand le bot ne voit pas la
-liste complète des offres (LinkedIn, Indeed, page lue par l'IA, premières pages d'un site), il ne peut
+liste complète des offres (LinkedIn, Indeed, page lue par l'IA, liste très longue), il ne peut
 pas savoir si l'une a été retirée : l'offre identique n'est alors renvoyée qu'après 60 jours sans avoir
-été vue. Dans le catalogue, 242 entreprises sur 247 donnent leur liste complète.
+été vue. Dans le catalogue, 232 entreprises sur 247 donnent leur liste complète.
 
 ### Ressources
 
@@ -367,19 +395,19 @@ Le résultat est mis en cache dans `companies.json` (`ats`). Un échec
 | Eightfold | `{t}.eightfold.ai/api/pcsx/search` ou `/api/apply/v2/jobs` |
 | Oracle Recruiting Cloud | `{hôte}.oraclecloud.com/hcmRestApi/resources/latest/recruitingCEJobRequisitions` |
 | Radancy (TalentBrew) | `{site}/search-jobs/results?CurrentPage=N` |
-| Avature | `{site}/SearchJobs/?jobOffset=N` (HTML) |
-| Talentsoft | `{site}/offre-de-emploi/liste-toutes-offres.aspx?page=N` (HTML) |
+| Avature | `{site}/SearchJobs/[{mot-clé}]?jobOffset=N` (HTML) |
+| Talentsoft | `{site}/offre-de-emploi/liste-toutes-offres.aspx?page=N[&keywords=…]` (HTML) |
 | DirectEmployers (.jobs) | `{x}.jobs/api/v1/solr/search?page=N` |
 | Gem | `api.gem.com/job_board/v0/{t}/job_posts/` |
 | HiBob | `{t}.careers.hibob.com/api/job-ad` (en-tête `companyidentifier`) |
 | Kula | `careers.kula.ai/api/internal/ats_job_posts?accountName={t}` |
-| Njoyn | `{x}.njoyn.com/corp/xweb/xweb.asp?CLID=N&page=joblisting` (HTML) |
+| Njoyn | `{x}.njoyn.com/corp/xweb/xweb.asp?CLID=N&page=joblisting` (HTML, 50 dernières offres) |
 | Cornerstone OnDemand | `{corp}.csod.com/ux/ats/careersite/{id}` → POST `{cloud}rec-job-search/external/jobs` (jeton invité fourni par la page publique) |
 | Rippling Recruiting | `ats.rippling.com/{x}` ou widget `data-job-board-id` → `api.rippling.com/platform/api/ats/v1/board/{x}/jobs` |
 | Jobvite | `jobs.jobvite.com/{x}/jobs?p=N` (tableau HTML) |
 | Breezy HR | `{x}.breezy.hr/json` |
 | ADP Workforce Now | `workforcenow.adp.com/…/staffing/v1/job-requisitions?cid=…` |
-| Paradox (sites carrières) | `{site}/jobs/page/N` (HTML serveur) |
+| Paradox (sites carrières) | `{site}/jobs/page/N[?keyword=…]` (HTML serveur) |
 | Amazon, Apple, Google, IBM | API / pages de recherche publiques propres |
 | Pages web | JSON-LD `JobPosting` |
 | Pages web | JSON embarqué (Next.js, état initial…) |
@@ -452,6 +480,10 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
 | `ai` | appel `claude -p` | `claude_bin`, `timeout_seconds`, `model` / `fallback_model` (alias `haiku` / `sonnet` : dernière version de chaque gamme ; le modèle réel et le coût du run sont affichés dans Telegram), `effort` (`low`, `medium`, `high`) |
 | `.env` | Telegram, alertes e-mail | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `MAIL_USER`, `MAIL_APP_PASSWORD` (secrets, non versionnés) |
 
+- Accents et majuscules sont ignorés : « Montréal » trouve « Montreal, QC ». Un mot exclu vaut pour
+  tous les mots qui commencent ainsi : « intern » écarterait « International », écris « internship ».
+- `experience_level` et `languages` ne servent qu'aux pages lues par l'IA.
+- **Télétravail** (`remote_ok`) : un poste hybride n'en est pas un, il doit être dans une de tes villes.
 - `match.strictness` (0–1) : score = meilleur mot-clé, en fraction de ses mots
   trouvés dans le **titre** (« cloud security engineer » vs « Cloud Security
   Project Manager » = 0,67) ; à défaut 0,6 × cette fraction dans la description.
@@ -503,4 +535,4 @@ python3 -m unittest discover -s . -t .             # tests (sans réseau)
 | `telegram_bot/commands.py`, `telegram_bot/notify.py` | Commandes, envoi, récapitulatif |
 | `tests/` | Tests sans réseau ; `test_resume.py` simule des mois de nuits |
 | `benchmark/` | Banc d'essai : sites réels, script, référence |
-| `setup.sh` | Installation et cron |
+| `setup.sh` | Installation et cron, relançable sans risque |

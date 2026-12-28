@@ -1,14 +1,16 @@
 """Registre des connecteurs ATS + détection automatique de l'API d'une page carrières."""
 from __future__ import annotations
 
+import functools
 import html
+import logging
 import re
 import unicodedata
 from collections import Counter
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 from typing import Optional
 
-from .base import Board, FetchError, Http, Job
+from .base import Board, FetchError, Http, Job, absolute, registrable
 
 PROVIDERS: dict = {}
 # Connecteurs génériques : jamais reconnus par motif d'URL, testés en dernier.
@@ -16,7 +18,19 @@ GENERIC = {"jsonld", "embedded", "sitemap", "learned", "htmllist"}
 
 
 def register(cls):
-    """Décorateur : enregistre un connecteur (une instance par classe)."""
+    """Décorateur : enregistre un connecteur (une instance par classe). Une réponse d'une
+    forme imprévue (format d'API changé) devient une FetchError structurelle : elle
+    relance la détection au lieu d'interrompre la nuit."""
+    fetch = cls.__dict__.get("fetch")
+    if fetch:
+        @functools.wraps(fetch)
+        def guarded(self, *args, **kwargs):
+            try:
+                return fetch(self, *args, **kwargs)
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError) as e:
+                logging.debug(f"{cls.name} : réponse inattendue", exc_info=True)
+                raise FetchError(f"format inattendu ({e.__class__.__name__})", transient=False) from e
+        cls.fetch = guarded
     PROVIDERS[cls.name] = cls()
     return cls
 
@@ -99,10 +113,6 @@ _DETAIL = re.compile(r"/\d{5,}(-[\w%-]*)?/?$|[?&](gh_jid|jid|job_?id)=", re.I)
 MAX_FOLLOW = 3
 
 
-def _site(host: str) -> str:
-    return ".".join(host.lower().split(".")[-2:])
-
-
 def listing_links(text: str, base_url: str, limit: int = MAX_FOLLOW) -> list[str]:
     """Liens probables vers la liste des offres, du plus au moins probable :
     texte du lien explicite (« View all jobs », « Voir les offres ») > chemin
@@ -114,9 +124,9 @@ def listing_links(text: str, base_url: str, limit: int = MAX_FOLLOW) -> list[str
         href = html.unescape(href.strip())
         if _SKIP.search(href):
             continue
-        full = urljoin(base_url, href).split("#")[0]
+        full = absolute(base_url, href).split("#")[0]
         u = urlsplit(full)
-        if u.scheme not in ("http", "https") or _site(u.netloc) != _site(base.netloc):
+        if u.scheme not in ("http", "https") or registrable(u.netloc) != registrable(base.netloc):
             continue
         if full.rstrip("/") == base_url.split("#")[0].rstrip("/") or _DETAIL.search(full):
             continue
@@ -152,11 +162,6 @@ def _candidates_in_page(text: str, url: str, specific: list) -> list[Board]:
         if b:
             out.append(b)
     return out
-
-
-def _detect_in_page(text: str, url: str, specific: list) -> Optional[Board]:
-    c = _candidates_in_page(text, url, specific)
-    return c[0] if c else None
 
 
 def _first_valid(text: str, url: str, specific: list, http: Http, unsure: Optional[list] = None) -> Optional[Board]:
@@ -309,7 +314,7 @@ def _probe(url: str, name: Optional[str], pages: list[str], http: Http) -> Optio
     # Eightfold : {nom}.eightfold.ai, domaine du site (ou {nom}.com)
     host = urlsplit(url).netloc.lower()
     for token in token_candidates(url, name)[:2]:
-        domains = [d for d in (_site(host), f"{token}.com") if "myworkday" not in d and "eightfold" not in d]
+        domains = [d for d in (registrable(host), f"{token}.com") if "myworkday" not in d and "eightfold" not in d]
         board = Board("eightfold", {"hosts": f"{token}.eightfold.ai", "domains": ",".join(dict.fromkeys(domains))})
         try:
             jobs = PROVIDERS["eightfold"].fetch(board, http, max_jobs=20)   # échantillon
@@ -365,7 +370,7 @@ def _sibling_careers(url: str, http: Http, specific: list, unsure: list) -> Opti
     qui renvoie des offres l'emporte (jobs.capgemini.com est vide,
     careers.capgemini.com non)."""
     host = urlsplit(url).netloc.lower().split(":")[0]
-    site = _site(host)
+    site = registrable(host)
     found: list[Board] = []
     for sub in SIBLING_SUBDOMAINS:
         cand = f"https://{sub}.{site}/"

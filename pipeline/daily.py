@@ -8,23 +8,33 @@ Lecture gratuite de toutes les entreprises, puis deux budgets IA séparés :
     ont pas (payée une fois), lecture par l'IA des pages restées sans API ;
   - `pipeline.budget_discovery_usd`, pour en trouver de nouvelles (pipeline/widen.py)."""
 import argparse
+import fcntl
 import logging
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime
 
 import collect
 from collect.ats import Http
-from core import claude_query, memory
+from collect.tracker import CheckResult
+from core import DATA_DIR, claude_query, memory
 from core import company_store as store
 from core import leads_store as leads
-from core.config import load_config
+from core.config import ConfigError, load_config
 from core.seen_jobs import load_seen
 from pipeline import service
 from pipeline.widen import widen
 from telegram_bot import commands as telegram_bot
-from telegram_bot.notify import format_digest, send_telegram
+from telegram_bot.notify import escape_md, format_digest, mask, send_telegram, setup_problem
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+LOCK_PATH = os.path.join(DATA_DIR, ".run.lock")
+
+
+class CannotRun(Exception):
+    """Le run ne peut pas commencer, pour une raison connue et expliquée."""
 
 
 def parse_args():
@@ -38,14 +48,41 @@ def parse_args():
     return p.parse_args()
 
 
-def main():
+@contextmanager
+def only_one():
+    """Un seul run à la fois : deux enverraient chacun les mêmes offres, et les paieraient."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(LOCK_PATH, "a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.seek(0)
+            raise CannotRun(f"un autre run est déjà en cours, commencé le {f.read().strip() or '?'}") from None
+        f.truncate(0)
+        f.write(datetime.now().strftime("%d/%m à %H:%M"))
+        f.flush()
+        yield                                # verrou rendu à la fermeture, même si le programme est tué
+
+
+def attempt(check, c: dict, previous: service.Outcome | None = None) -> service.Outcome:
+    """Contrôle d'une entreprise. Un comportement imprévu de son site ne doit pas faire
+    perdre la nuit de toutes les autres : signalé, et on garde le contrôle précédent."""
+    try:
+        return check()
+    except Exception as e:
+        logging.exception(f"{c['name']}: erreur inattendue")
+        return previous or service.Outcome(CheckResult(
+            status="error", error=f"erreur inattendue : {e.__class__.__name__}", board=c["ats"]))
+
+
+def main(args):
     memory.limit()
-    args = parse_args()
     cfg = load_config()
     p = cfg["pipeline"]
     collect.configure(cfg["collect"])
     claude_query.start_run(p["budget_collect_usd"], p["budget_discovery_usd"])
     http = Http()
+    store.load_companies(cfg)          # 1er lancement : liste de config.yaml, avant tout /add ou /remove
 
     if args.listen:
         telegram_bot.listen(cfg, http)
@@ -79,12 +116,18 @@ def main():
     with ThreadPoolExecutor(max_workers=p["max_workers"]) as pool:
         # Ni navigateur ni IA dans le pool : apprentissage et repli IA sont
         # séquentiels (mémoire, coût maîtrisé).
-        futures = {c["url"]: pool.submit(service.evaluate, c, cfg, http, False, False) for c in companies}
+        futures = {c["url"]: pool.submit(attempt, lambda c=c: service.evaluate(c, cfg, http, False, False), c)
+                   for c in companies}
         for c in companies:
             outcomes[c["url"]] = futures[c["url"]].result()
     memory.release()                   # place au navigateur et à claude
 
-    sites = service.check_jobsites(cfg, allow_ai, only_site) if only_site or not args.only else []
+    problems = []
+    try:
+        sites = service.check_jobsites(cfg, allow_ai, only_site) if only_site or not args.only else []
+    except Exception as e:
+        logging.exception("sites d'emploi : erreur inattendue")
+        sites, problems = [], [f"LinkedIn, Indeed (erreur inattendue : {e.__class__.__name__})"]
 
     # Identifier une API se paie une fois, faire lire la page par l'IA se paie chaque
     # nuit : toutes les recherches d'API passent donc avant la première lecture.
@@ -93,7 +136,8 @@ def main():
         return outcomes[c["url"]].result
     for c in sorted(companies, key=lambda c: (bool(result(c).jobs), c["added_by"] == store.AUTO)):
         if (result(c).needs_ai or result(c).weak or result(c).upgradable) and service.worth_paying(c, outcomes[c["url"]], cfg):
-            out = outcomes[c["url"]] = service.evaluate(c, cfg, http, allow_ai, True, allow_reading=False)
+            out = outcomes[c["url"]] = attempt(
+                lambda c=c: service.evaluate(c, cfg, http, allow_ai, True, allow_reading=False), c, outcomes[c["url"]])
             if not args.dry_run:
                 service.save_search(c, out)
             if out.result.learned:
@@ -113,7 +157,7 @@ def main():
     for c in paid:
         if outcomes[c["url"]].waiting:
             continue
-        out = service.read_by_ai(c, outcomes[c["url"]], cfg)
+        out = attempt(lambda c=c: service.read_by_ai(c, outcomes[c["url"]], cfg), c, outcomes[c["url"]])
         if out.postponed:
             claude_query.postpone(c["name"])
         logging.info(f"{c['name']}: repli IA, " + (out.result.error if out.postponed else f"coût ${out.ai_cost:.3f}"))
@@ -132,7 +176,7 @@ def main():
     companies = companies + [c for c, _ in added]
 
     seen = load_seen(p["repost_days"])
-    mine, from_sites, from_auto, problems = [], [], [], []
+    mine, from_sites, from_auto = [], [], []
     unreadable = waiting = 0
     for c in companies:
         out = outcomes[c["url"]]
@@ -218,10 +262,27 @@ def main():
 
 
 def run():
+    args = parse_args()
+    sends = not (args.dry_run or args.listen)
     try:
-        main()
+        problem = None if args.dry_run else setup_problem()
+        if problem:
+            sends = False
+            raise CannotRun(problem)
+        if sends:
+            with only_one():
+                main(args)
+        else:
+            main(args)
     except Exception as e:
-        logging.error(f"Erreur: {e}")
+        reason = mask(str(e) or e.__class__.__name__)
+        logging.error(f"Erreur : {reason}", exc_info=not isinstance(e, (CannotRun, ConfigError)))
+        if sends:                            # sinon, une panne passerait pour une nuit sans offre
+            try:
+                send_telegram(f"⚠️ *Job Alert interrompu*\n{escape_md(reason)}\n"
+                              "Les offres pas encore envoyées le seront au prochain passage.")
+            except Exception as e2:
+                logging.error(f"Alerte Telegram impossible : {mask(str(e2))}")
         sys.exit(1)
 
 

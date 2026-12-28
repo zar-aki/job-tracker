@@ -9,7 +9,7 @@ import json
 import re
 from urllib.parse import quote
 
-from .base import Board, FetchError, Job, strip_html
+from .base import FetchError, Job, strip_html
 from .registry import Provider, register
 
 MAX_PAGES = 15

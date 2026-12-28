@@ -20,16 +20,15 @@ robots (403) est écarté avant d'arriver ici."""
 from __future__ import annotations
 
 import json
-import logging
 import os
 import re
 import shutil
 import subprocess
 from functools import lru_cache
 from typing import Optional
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
-from .base import Board, FetchError, Job, strip_html
+from .base import Board, FetchError, Job, absolute, registrable, strip_html
 from .embedded import _loc_text
 from .registry import Provider, register
 
@@ -313,7 +312,7 @@ def extract(body, recipe: dict) -> list[Job]:
         if isinstance(url, dict):
             url = url.get("href") or url.get("url")
         if isinstance(url, str) and url.strip():
-            url = urljoin(recipe["page_url"], url.strip())
+            url = absolute(recipe["page_url"], url.strip())
         elif recipe.get("url_template") and _fill(recipe["url_template"], it):
             url = _fill(recipe["url_template"], it)
         elif jid is not None:
@@ -475,13 +474,12 @@ def verified(captured: list, replayed: list[Job], recipe: dict) -> bool:
 
 
 def _listing_candidates(cap: dict, limit: int = 2) -> list[str]:
-    base = urlsplit(cap.get("final_url") or cap.get("url") or "")
-    site = ".".join(base.netloc.split(".")[-2:])
+    site = registrable(cap.get("final_url") or cap.get("url") or "")
     out = []
     for link in cap.get("links") or []:
-        u = urlsplit(link)
-        if u.scheme not in ("http", "https") or not u.netloc.endswith(site):
+        if not link.startswith(("http://", "https://")) or registrable(link) != site:
             continue
+        u = urlsplit(link)
         if link.split("#")[0].rstrip("/") == (cap.get("final_url") or "").split("#")[0].rstrip("/"):
             continue
         if _LIST_URL.search(u.path) and not re.search(r"/\d{5,}|[?&](gh_jid|jobid)=", link, re.I):
@@ -551,7 +549,7 @@ def learn(url: str, http, log: Optional[list] = None) -> Optional[dict]:
             for score, path, items in find_lists(resp["body"])[:2]:
                 cands.append((score, resp, path, items))
         cands.sort(key=lambda c: -c[0])
-        for score, resp, path, items in cands[:4]:
+        for _, resp, path, items in cands[:4]:
             recipe = build_recipe(resp, path, items, cap.get("final_url") or page, cap.get("links") or [])
             where = f"{resp['method']} {resp['url'][:90]} → {'/'.join(map(str, path))}"
             try:

@@ -10,7 +10,7 @@ Northrop) : lu dans la page (`domain=`) ou déduit des URL."""
 import re
 from urllib.parse import quote, urlsplit
 
-from .base import Board, FetchError, Job
+from .base import Board, FetchError, Job, registrable
 from .registry import Provider, register
 
 PAGE = 100
@@ -18,10 +18,6 @@ MAX_JOBS = 1000
 _HOSTS = re.compile(r'https?://([\w.-]+)/careers(?:/job/\d+|\?|"|/?\s)', re.I)
 _EF = re.compile(r"([\w-]+\.eightfold\.ai)", re.I)
 _DOMAIN = re.compile(r"[?&;]domain=([\w-]+\.[\w.-]+)", re.I)
-
-
-def _registrable(host: str) -> str:
-    return ".".join(host.lower().split(".")[-2:])
 
 
 @register
@@ -55,8 +51,8 @@ class Eightfold(Provider):
         hosts = list(dict.fromkeys(hosts))
         if not hosts or (not marker and not any(re.search(r"jobs|career|apply|explore", h) for h in hosts)):
             return None
-        domains = list(dict.fromkeys(_DOMAIN.findall(text) + [_registrable(page_host)]
-                                     + [_registrable(h) for h in hosts if "eightfold" not in h]))
+        domains = list(dict.fromkeys(_DOMAIN.findall(text) + [registrable(page_host)]
+                                     + [registrable(h) for h in hosts if "eightfold" not in h]))
         return Board(self.name, {"hosts": ",".join(hosts[:3]), "domains": ",".join(domains[:3])})
 
     def _page(self, http, host, domain, variant, start, query):
@@ -74,7 +70,7 @@ class Eightfold(Provider):
         if "resolved" in p:
             return tuple(p["resolved"].split("|"))
         hosts = [h for h in p["hosts"].split(",") if h]
-        domains = [d for d in p.get("domains", "").split(",") if d] or [_registrable(h) for h in hosts]
+        domains = [d for d in p.get("domains", "").split(",") if d] or [registrable(h) for h in hosts]
         for host in hosts:
             for domain in domains:
                 for variant in ("pcsx", "v2"):

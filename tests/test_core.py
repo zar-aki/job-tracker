@@ -7,7 +7,7 @@ from collect.ats import FetchError, Job
 from collect.tracker import check_company
 from core import company_store as store
 from core.config import ConfigError, build
-from match import filter_jobs, keyword_score, location_ok
+from match import filter_jobs, in_zone, keyword_score, location_ok
 from pipeline import service
 from telegram_bot import commands as telegram_bot
 from tests.fakes import FakeHttp
@@ -41,6 +41,12 @@ class Matcher(unittest.TestCase):
         self.assertFalse(location_ok(Job("t", "u", location="Vancouver, BC"), loc))
         self.assertTrue(location_ok(Job("t", "u"), loc))
         self.assertFalse(location_ok(Job("t", "u"), loc, keep_unknown=False))
+
+    def test_accents_do_not_matter(self):
+        for city, place in (("Montréal", "Montreal, QC"), ("Montreal", "Montréal, QC"), ("Orléans", "ORLEANS")):
+            self.assertTrue(location_ok(Job("t", "u", location=place), {"cities": [city]}), (city, place))
+        self.assertEqual(keyword_score(Job("Ingenieur systemes", "u"), ["ingénieur systèmes"]), 1.0)
+        self.assertTrue(in_zone(Job("t", "u", location="Quebec, Canada"), {"cities": ["Québec"]}))
 
     def test_filter(self):
         jobs = [Job("Machine Learning Engineer", "u1", location="Kanata"),
@@ -324,10 +330,6 @@ class TelegramCommands(StoreFixture, unittest.TestCase):
         self.assertEqual(telegram_bot._load_offset(), 6)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Discovery(StoreFixture, unittest.TestCase):
     def test_suggestions_are_checked_not_added(self):
         from core.claude_query import QueryResult
@@ -361,6 +363,20 @@ class Config(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "settings.inconnu"), self.assertLogs(level="WARNING"):
             build({"settings": {"inconnu": 1}})
 
+    def test_setting_left_empty_means_default(self):
+        cfg = build({"profile": {"keywords": ["data"], "exclude_keywords": None}, "match": {"strictness": None},
+                     "pipeline": {"max_workers": None, "budget_collect_usd": None}, "companies": None})
+        self.assertEqual((cfg["profile"]["exclude_keywords"], cfg["match"]["strictness"], cfg["pipeline"]["max_workers"],
+                          cfg["companies"]), ([], 0.6, 2, []))
+        self.assertIsNone(cfg["pipeline"]["budget_collect_usd"])         # ici, vide = pas de limite
+        self.assertEqual(filter_jobs([Job("Data", "u")], cfg)[0].title, "Data")
+        self.assertEqual(build({"profile": {"keywords": [2025, None, "java"]}})["profile"]["keywords"], ["2025", "java"])
+
+    def test_impossible_values_are_refused(self):
+        for bad in ({"match": {"strictness": 60}}, {"pipeline": {"max_workers": 0}}):
+            with self.assertRaises(ConfigError):
+                build(bad)
+
     def test_legacy_settings_are_converted(self):
         with self.assertLogs(level="WARNING"):
             c = build({"settings": {"match_strictness": 0.5, "max_budget_usd_ai_fallback": 0.1,
@@ -392,3 +408,7 @@ class Config(unittest.TestCase):
             base.MIN_INTERVAL, workday.MAX_JOBS = saved[0], saved[2]
             base.SLOW_DOMAINS.clear()
             base.SLOW_DOMAINS.update(saved[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

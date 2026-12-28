@@ -27,7 +27,7 @@ from datetime import date
 from collect import ai_fallback, ai_locate, ats, jobsites
 from collect.ats import Http
 from collect.ats.identity import same_name
-from collect.tracker import CheckResult
+from collect.tracker import CheckResult, learn_recipe
 from core import claude_query, memory
 from core import company_store as store
 from core import leads_store as leads
@@ -165,7 +165,7 @@ class _Widener:
         if not cands:
             return
         self.result.tried += len(cands)
-        to_locate = []
+        to_learn, to_locate = [], []
         with ThreadPoolExecutor(max_workers=self.cfg["pipeline"]["max_workers"]) as pool:
             # enregistrées une à une : une première nuit interrompue reprend où elle en était
             for future in as_completed([pool.submit(self.try_free, c) for c in cands]):
@@ -173,6 +173,8 @@ class _Widener:
                 self.checked[cand.url] = (cand, company, out)
                 if is_free(out):
                     self.add(cand, company, out)
+                elif cand.origin == CATALOG and out and (out.result.needs_ai or out.result.weak):
+                    to_learn.append((cand, company))
                 elif cand.origin == CATALOG:
                     # déjà lue sans IA par le banc d'essai : l'échec est souvent passager,
                     # elle est réessayée dès demain, sauf si son site refuse les robots
@@ -183,9 +185,27 @@ class _Widener:
                 else:
                     to_locate.append(cand)
         memory.release()                        # place à claude
+        for cand, company in to_learn:
+            if not self.learn(cand, company):
+                self.remember(cand, leads.ERROR)        # nouvel essai gratuit dans quelques jours
         order = [c.name for c in cands]         # pistes en attente et employeurs vus d'abord
         for cand in sorted(to_locate, key=lambda c: order.index(c.name)):
             self.locate(cand)
+
+    def learn(self, cand: Candidate, company: dict) -> bool:
+        """Entreprise du catalogue dont les offres ne s'affichent que dans un navigateur
+        (Renault, Spotify…) : il apprend une fois où les lire, gratuitement."""
+        if not self.cfg["collect"]["learning_enabled"]:
+            return False
+        try:
+            res = learn_recipe(company, self.http, service.queries_for(self.cfg))
+        except Exception as e:
+            logging.warning(f"Élargissement : {cand.name}, navigateur interrompu ({e.__class__.__name__}: {e})")
+            return False
+        if not (res and res.status == "ok" and res.jobs):
+            return False
+        self.add(cand, company, Outcome(res, service.judge(company, res, self.cfg)))
+        return True
 
     def try_free(self, cand: Candidate) -> tuple[Candidate, dict | None, Outcome | None]:
         """API reconnue sur la page carrières, ou à défaut d'adresse par le nom."""

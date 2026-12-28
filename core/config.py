@@ -25,6 +25,7 @@ CONFIG_PATH = os.path.join(ROOT, "config.yaml")
 LOCAL_CONFIG_PATH = os.path.join(ROOT, "config.local.yaml")
 
 DEFAULTS: dict = {
+    # experience_level et languages : seulement pour les pages lues par l'IA
     "profile": {"keywords": [], "exclude_keywords": [], "experience_level": "", "languages": []},
     "location": {"countries": [], "cities": [], "remote_ok": False},
     "companies": [],
@@ -156,6 +157,12 @@ REMOVED = ("max_results_per_source", "max_results_per_jobsite", "max_results_per
 _FREE = {"companies", "collect.max_jobs", "collect.network.slow_domains", "discovery.angles",
          "collect.email_alerts.senders", "collect.indeed_connector.locations"}
 
+# Réglages où `null` a un sens (« pas de limite », « jamais », « choix automatique »).
+# Partout ailleurs, une valeur laissée vide vaut la valeur par défaut.
+_NULLABLE = {"collect.ai_locate_retries", "pipeline.repost_days", "pipeline.budget_collect_usd",
+             "pipeline.budget_discovery_usd", "ai.claude_bin", "ai.fallback_model", "ai.effort"}
+_RANGES = {"match.strictness": (0, 1), "pipeline.max_workers": (1, 32)}
+
 
 class ConfigError(ValueError):
     pass
@@ -211,7 +218,10 @@ def _merge(default, value, path: str):
             raise ConfigError(f"config.yaml : réglage inconnu `{path}{sorted(unknown)[0]}`"
                               f" (attendus : {', '.join(default)})".replace("``", "`"))
         return {k: _merge(d, value.get(k, d), f"{path}{k}.") for k, d in default.items()}
-    if default is None or value is None:
+    name = path.strip(".")
+    if value is None:
+        return None if name in _NULLABLE else copy.deepcopy(default)
+    if default is None:
         return value
     if isinstance(default, bool) or isinstance(value, bool):
         ok = isinstance(value, bool) and isinstance(default, bool)
@@ -220,6 +230,11 @@ def _merge(default, value, path: str):
     else:
         ok = isinstance(value, type(default))
     if not ok:
-        raise ConfigError(f"config.yaml : `{path.strip('.')}` = {value!r} : "
+        raise ConfigError(f"config.yaml : `{name}` = {value!r} : "
                           f"{type(default).__name__} attendu")
+    low, high = _RANGES.get(name, (value, value))
+    if not isinstance(value, (list, str)) and not low <= value <= high:
+        raise ConfigError(f"config.yaml : `{name}` = {value!r} : entre {low} et {high} attendu")
+    if isinstance(value, list):              # mots-clés, villes… : « - 2025 » ou « - » n'est pas un texte
+        return [str(v) for v in value if v is not None]
     return value

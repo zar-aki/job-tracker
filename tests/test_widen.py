@@ -115,10 +115,10 @@ class Free(Base):
                          {"Acme": 1, "Vide": 0, "Loin": 0, "Flou": 0, "Cloud": 0})
         self.assertEqual({(c["added_by"], c["ats"]["type"]) for c in store.load_companies({})}, {("auto", "greenhouse")})
         self.locate.assert_not_called()
-        self.assertEqual(self.statuses(), {})
+        self.assertEqual(self.statuses(), {"Fermee": "error"})        # rien à lire : réessayée dans une semaine
         http.json.update(greenhouse("panne", GOOD))                   # réparée : ajoutée dès la nuit suivante
         again = widen.widen(config(), http, store.load_companies({}))
-        self.assertEqual((again.tried, [c["name"] for c, _ in again.added]), (2, ["Panne"]))
+        self.assertEqual((again.tried, [c["name"] for c, _ in again.added]), (1, ["Panne"]))
 
     def test_catalog_company_refusing_robots_is_left_alone(self):
         self.catalog = [row("Fermee", "https://fermee.com/jobs")]
@@ -127,6 +127,25 @@ class Free(Base):
             widen.widen(config(), FakeHttp(), [])
         self.assertEqual(self.statuses(), {"Fermee": "nothing"})
         self.assertEqual(widen.widen(config(), FakeHttp(), []).tried, 0)
+
+    def test_catalog_company_only_readable_in_a_browser(self):
+        """Renault, Spotify… : apprises une fois, gratuitement ; en échec, réessayées une semaine plus tard, sans payer."""
+        cfg = config()
+        cfg["collect"]["learning_enabled"] = True
+        self.catalog = [row("Ecran", "https://ecran.com/jobs"), row("Muet", "https://muet.com/jobs")]
+        http = FakeHttp(text={"https://ecran.com/jobs": "<html/>", "https://muet.com/jobs": "<html/>"})
+        recipe = CheckResult(jobs=[Job("Data Engineer", "https://e/1", location="Paris")], board={"type": "learned", "params": {}})
+        with mock.patch.object(widen, "learn_recipe", side_effect=lambda c, *a: recipe if c["name"] == "Ecran" else None) as learn:
+            w = widen.widen(cfg, http, [])
+            self.assertEqual([(c["name"], len(out.relevant), out.ai_used) for c, out in w.added], [("Ecran", 1, False)])
+            self.assertEqual(self.statuses(), {"Muet": "error"})
+            self.assertEqual(widen.widen(cfg, http, store.load_companies({})).tried, 0)
+            self.catalog = [row("Bug", "https://muet.com/jobs?bug")]
+            http.text["https://muet.com/jobs?bug"] = "<html/>"
+            learn.side_effect = RuntimeError("page imprévue")
+            with self.assertLogs(level="WARNING"):
+                widen.widen(cfg, http, store.load_companies({}))
+            self.assertEqual((learn.call_count, self.statuses()["Bug"]), (3, "error"))
 
     def test_followed_refused_and_duplicates_skipped(self):
         followed = store.new_company("https://acme.com/jobs", "Acme Inc")
@@ -486,7 +505,7 @@ class NightlyRun(Base):
                 mock.patch.object(daily, "Http", return_value=http), mock.patch.object(commands, "process_updates"), \
                 mock.patch.object(daily, "send_telegram", side_effect=self.sent.append), \
                 mock.patch("collect.configure"):
-            daily.main()
+            daily.main(daily.parse_args())
         return self.sent[0] if self.sent else ""
 
     def follow(self, name, added_by="telegram", hit=None, read=None, locate=None, added=0):

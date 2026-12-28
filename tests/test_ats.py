@@ -1,7 +1,9 @@
 import unittest
+from unittest import mock
 
 from collect import ats
 from collect.ats import Board, FetchError
+from collect.ats.registry import PROVIDERS
 from tests.fakes import FakeHttp
 
 
@@ -142,6 +144,35 @@ class Fetch(unittest.TestCase):
             {"title": "Hidden", "jobUrl": "https://a/2", "isListed": False}]}})
         jobs = self.fetch("ashby", {"token": "acme"}, http)
         self.assertEqual([j.title for j in jobs], ["A"])
+
+    def test_successfactors_json_reads_every_keyword(self):
+        """Le total d'un mot-clé ne doit pas arrêter la lecture du suivant ; adresse et lieu
+        arrivent avec du code HTML (CN, Nutrien, Bombardier)."""
+        found = {"engineer": range(20), "data": range(20, 35)}
+
+        def answer(method, url, json=None, headers=None):
+            ids = list(found[json["keywords"]])
+            part = ids[json["pageNumber"] * 10:(json["pageNumber"] + 1) * 10]
+            return mock.Mock(json=lambda: {"totalJobs": len(ids), "jobSearchResult": [
+                {"response": {"id": i, "unifiedStandardTitle": f"Job {i}", "unifiedUrlTitle": "R&amp;D",
+                              "jobLocationShort": ["Montréal, QC, CAN<br/>"]}} for i in part]})
+        http = FakeHttp()
+        http._request = answer
+        jobs = PROVIDERS["successfactors"]._json("https://jobs.acme.com", "", http, ["engineer", "data"])
+        self.assertEqual([j.extra["id"] for j in jobs], [str(i) for i in range(35)])
+        self.assertEqual((jobs[0].url, jobs[0].location),
+                         ("https://jobs.acme.com/job/R&D/0-en_US", "Montréal, QC, CAN"))
+
+    def test_hybrid_is_not_remote(self):
+        """Un poste hybride à Vancouver n'est pas ouvert à toute la France, même si l'API le dit « remote »."""
+        rows = [{"title": t, "jobUrl": f"https://a/{t}", "location": "Vancouver", "isRemote": True, "workplaceType": t}
+                for t in ("Hybrid", "Remote", None)]
+        http = FakeHttp(json={"https://api.ashbyhq.com/posting-api/job-board/acme": {"jobs": rows}})
+        self.assertEqual([j.remote for j in self.fetch("ashby", {"token": "acme"}, http)], [False, True, True])
+        item = "<item><title>{0}</title><link>https://acme.teamtailor.com/jobs/{0}</link><remoteStatus>{0}</remoteStatus></item>"
+        http = FakeHttp(text={"https://acme.teamtailor.com/jobs.rss":
+                              f"<rss><channel>{item.format('hybrid')}{item.format('fully')}</channel></rss>"})
+        self.assertEqual([bool(j.remote) for j in self.fetch("teamtailor", {"token": "acme"}, http)], [False, True])
 
     def test_workable_pagination(self):
         url = "https://apply.workable.com/api/v3/accounts/acme/jobs"

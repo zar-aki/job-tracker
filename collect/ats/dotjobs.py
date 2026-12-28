@@ -2,7 +2,7 @@
 GET https://{hôte}.jobs/api/v1/solr/search?page=N[&q=…] (10 offres par page),
 fiche à https://{hôte}/{guid}/job/ (redirigée vers l'URL canonique)."""
 import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from .base import Board, FetchError, Job, strip_html
 from .registry import Provider, register

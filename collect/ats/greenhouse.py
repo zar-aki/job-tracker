@@ -1,6 +1,6 @@
 import re
 
-from .base import Board, Job, join_location, strip_html
+from .base import Board, Job, strip_html
 from .registry import Provider, register
 
 

@@ -3,9 +3,9 @@ rendus côté serveur, recherche à `/search/?q=…&startrow=N`, ex. careers.kin
 import html
 import re
 from datetime import datetime
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
-from .base import Board, FetchError, Job, strip_html
+from .base import Board, FetchError, Job, read_query, strip_html
 from .registry import Provider, register
 
 MAX_PAGES = 20
@@ -28,6 +28,17 @@ def _iso(s: str):
         return datetime.strptime(s.strip(), "%b %d, %Y").strftime("%Y-%m-%d")
     except ValueError:
         return None
+
+
+def _city(href: str, title: str) -> str:
+    """Tuile sans lieu (La Poste) : ville placée avant l'intitulé dans l'adresse,
+    /job/PARIS-Gestionnaire-Middle-Office-75015/137… → « PARIS »."""
+    slug = re.search(r"/job/([^/]+)/\d", unquote(href))
+    words, start = slug.group(1).split("-") if slug else [], re.findall(r"\w+", title.casefold())[:2]
+    for i in range(1, min(6, len(words) - 1)):
+        if start and re.findall(r"\w+", " ".join(words[i:]).casefold())[:2] == start:
+            return " ".join(words[:i])
+    return ""
 
 
 @register
@@ -74,10 +85,11 @@ class SuccessFactors(Provider):
                 continue
             href, title = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
             loc, date = _LOC.search(row) or _TILE_LOC.search(row), _DATE.search(row)
+            href, title = html.unescape(href), strip_html(title)
             jobs.append(Job(
-                title=strip_html(title),
-                url=base + html.unescape(href) if href.startswith("/") else html.unescape(href),
-                location=strip_html(next((g for g in loc.groups() if g), "")) if loc else "",
+                title=title,
+                url=base + href if href.startswith("/") else href,
+                location=strip_html(next((g for g in loc.groups() if g), "")) if loc else _city(href, title),
                 posted=_iso(strip_html(date.group(1))) if date else None,
             ))
         return jobs
@@ -91,6 +103,7 @@ class SuccessFactors(Provider):
         headers = {"Accept": "application/json", "x-csrf-token": csrf.group(1) if csrf else ""}
         jobs, seen = [], set()
         for q in queries or [""]:
+            read = 0                             # par mot-clé : chacun a son propre total
             for n in range(MAX_PAGES * 3):
                 body = {"locale": locale, "pageNumber": n, "sortBy": "", "keywords": q, "location": "",
                         "facetFilters": {}, "brand": "", "skills": [], "categoryId": 0, "alertId": "",
@@ -102,35 +115,39 @@ class SuccessFactors(Provider):
                     total = int(d.get("totalJobs") or 0)
                 except (ValueError, AttributeError):
                     raise FetchError("SuccessFactors : réponse inattendue", transient=False)
+                read += len(items)
                 for it in items:
                     jid = str(it.get("id"))
                     title = it.get("unifiedStandardTitle") or it.get("title") or ""
                     if not title or jid in seen:
                         continue
                     seen.add(jid)
-                    slug = it.get("unifiedUrlTitle") or it.get("urlTitle") or "job"
+                    slug = html.unescape(it.get("unifiedUrlTitle") or it.get("urlTitle") or "job")
                     locs = it.get("jobLocationShort") or []
                     jobs.append(Job(title=strip_html(title), url=f"{base}/job/{slug}/{jid}-{locale}",
-                                    location="; ".join(l.strip() for l in locs if isinstance(l, str)),
+                                    location="; ".join(strip_html(l) for l in locs if isinstance(l, str)),
                                     extra={"id": jid}))
-                if not items or len(seen) >= total:
+                if not items or read >= total:
                     break
         return jobs
 
     def fetch(self, board: Board, http, queries=None):
         base = self._base(board, http)
-        seen, jobs = set(), []
+        jobs: dict[str, Job] = {}
+        script = ""                              # page sans offres, remplies ensuite en JavaScript
+        start = 0
+
+        def page(q, n):
+            nonlocal start, script
+            start = start if n else 0
+            _, text = http.get_text(f"{base}/search/?q={quote(q)}&startrow={start}")
+            rows = self.parse(text, base)
+            if not rows and ("services/recruiting" in text or "rmk-jobs-search" in text):
+                script = text
+            start += len(rows)
+            return rows
         for q in queries or [""]:
-            start = 0
-            for i in range(MAX_PAGES):
-                _, page = http.get_text(f"{base}/search/?q={quote(q)}&startrow={start}")
-                rows = self.parse(page, base)
-                if i == 0 and not rows and not jobs and ("services/recruiting" in page or "rmk-jobs-search" in page):
-                    return self._json(base, page, http, queries)
-                new = [j for j in rows if j.url not in seen]
-                seen.update(j.url for j in new)
-                jobs += new
-                if not new:
-                    break
-                start += len(rows)
-        return jobs
+            read_query(jobs, page, q, MAX_PAGES)
+            if script and not jobs:
+                return self._json(base, script, http, queries)
+        return list(jobs.values())

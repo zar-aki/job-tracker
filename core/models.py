@@ -23,3 +23,10 @@ class Job:
     score: float = 1.0
     source: str = ""                   # nom de l'entreprise suivie
     extra: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        """Champ absent chez un ATS (`"location": null`) : texte vide, jamais None."""
+        for name in ("title", "url", "company", "location", "description"):
+            value = getattr(self, name)
+            if not isinstance(value, str):
+                setattr(self, name, "" if value is None else str(value))

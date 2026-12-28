@@ -8,7 +8,7 @@ qui renvoie du JSON dont `results` est le fragment HTML de la liste
 import re
 from urllib.parse import quote, urlsplit
 
-from .base import Board, FetchError, Job, strip_html
+from .base import Board, FetchError, Job, read_queries, strip_html
 from .registry import Provider, register
 
 PAGE = 100
@@ -22,6 +22,7 @@ _ITEM = re.compile(r'<a\b[^>]*href="(?P<href>[^"]+)"[^>]*data-job-id="(?P<id>\d+
                    r'|<a\b[^>]*data-job-id="(?P<id2>\d+)"[^>]*href="(?P<href2>[^"]+)"[^>]*>(?P<inner2>.*?)</a>',
                    re.I | re.S)
 _H = re.compile(r"<h\d[^>]*>(.*?)</h\d>", re.I | re.S)
+_NAME = re.compile(r'<(span|div|p)[^>]*class="[^"]*title[^"]*"[^>]*>(.*?)</\1>', re.I | re.S)
 _LOC = re.compile(r'class="[^"]*(?:job-location|job-info location)[^"]*"[^>]*>((?:(?!</a>|</li>|class="job-|class="search-results__|<button|</h\d).)*)', re.I | re.S)
 
 
@@ -35,8 +36,9 @@ def parse_results(html: str, origin: str) -> list[Job]:
         if jid in seen or "/job" not in href and "/emploi" not in href and "/empleo" not in href:
             continue
         h = _H.search(inner)
-        # titre : h2/h3 dans le lien, sinon texte du lien (sans le lieu), sinon h2 juste avant
-        title = strip_html(h.group(1)) if h else strip_html(re.sub(_LOC, "", inner))
+        name = _NAME.search(inner)
+        # titre : h2/h3 ou « …title » dans le lien, sinon son texte (sans le lieu), sinon h2 juste avant
+        title = strip_html(h.group(1) if h else name.group(2) if name else re.sub(_LOC, "", inner))
         if not title:
             before = html[max(0, m.start() - 400):m.start()]
             hb = list(_H.finditer(before))
@@ -72,16 +74,10 @@ class Radancy(Provider):
     def fetch(self, board: Board, http, queries=None):
         base = board.params["base"]
         origin = "{0.scheme}://{0.netloc}".format(urlsplit(base))
-        jobs, seen = [], set()
-        for kw in (queries or [""]):
-            for page in range(1, MAX_PAGES + 1):
-                data = http.get_json(f"{base}/search-jobs/results?" + _Q.format(page=page, size=PAGE, kw=quote(kw)))
-                if not isinstance(data, dict) or "results" not in data:
-                    raise FetchError("Radancy : réponse inattendue", transient=False)
-                items = parse_results(data.get("results") or "", origin)
-                new = [j for j in items if j.url not in seen]
-                seen.update(j.url for j in new)
-                jobs += new
-                if len(items) < PAGE or not new:
-                    break
-        return jobs
+
+        def page(kw, n):
+            data = http.get_json(f"{base}/search-jobs/results?" + _Q.format(page=n + 1, size=PAGE, kw=quote(kw)))
+            if not isinstance(data, dict) or "results" not in data:
+                raise FetchError("Radancy : réponse inattendue", transient=False)
+            return parse_results(data.get("results") or "", origin)
+        return read_queries(page, queries, MAX_PAGES, PAGE)
