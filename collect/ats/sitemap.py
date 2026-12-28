@@ -9,6 +9,7 @@ ensuite ouvertes (JSON-LD `JobPosting`) pour obtenir le vrai titre et le lieu.""
 from __future__ import annotations
 
 import re
+import time
 from collections import Counter
 from urllib.parse import unquote, urlsplit
 
@@ -17,7 +18,8 @@ from .registry import PROVIDERS, Provider, register
 
 MIN_JOBS = 3
 MAX_SITEMAPS = 6           # sous-sitemaps ouverts par passe
-MAX_ENRICH = 15            # fiches ouvertes pour préciser titre / lieu
+MAX_ENRICH = 60            # fiches ouvertes pour préciser titre / lieu, les plus proches d'abord
+ENRICH_SECONDS = 60        # et temps maximum pour le faire
 MAX_BYTES = 8_000_000      # un sitemap est tronqué au-delà (XML partiel toléré)
 DEADLINE = 15              # secondes max par sitemap
 _JOB_PATH = re.compile(
@@ -107,6 +109,18 @@ def find_job_urls(page_url: str, http) -> list[tuple[str, str | None]]:
     return found if len(found) >= MIN_JOBS else []
 
 
+def closest(jobs: list[Job], queries: list[str]) -> list[Job]:
+    """Offres dont le titre partage un mot avec un mot-clé, la plus grande part du mot-clé
+    d'abord : sans sa fiche, une offre n'a pas de lieu et peut être écartée à tort."""
+    wanted = [set(re.findall(r"\w{4,}", q.casefold())) for q in queries]
+
+    def share(job: Job) -> float:
+        title = set(re.findall(r"\w{4,}", job.title.casefold()))
+        return max((len(w & title) / len(w) for w in wanted if w), default=0)
+    scored = [(share(j), j) for j in jobs]
+    return [j for n, j in sorted(scored, key=lambda t: -t[0]) if n]
+
+
 @register
 class Sitemap(Provider):
     name, label = "sitemap", "Sitemap du site"
@@ -116,10 +130,11 @@ class Sitemap(Provider):
         entries = find_job_urls(board.params["url"], http)
         jobs = [Job(title=title_from_url(u), url=u, posted=(m or "")[:10] or None) for u, m in entries]
         if queries:
-            words = {w for q in queries for w in re.findall(r"\w{4,}", q.casefold())}
-            hits = [j for j in jobs if words & set(re.findall(r"\w{4,}", j.title.casefold()))]
-            ld = PROVIDERS["jsonld"]
+            hits = closest(jobs, queries)
+            ld, start = PROVIDERS["jsonld"], time.monotonic()
             for j in hits[:MAX_ENRICH]:
+                if time.monotonic() - start > ENRICH_SECONDS:
+                    break
                 try:
                     final, text = http.get_text(j.url)
                 except FetchError:

@@ -2,10 +2,10 @@
 
 Une entreprise qui se lit GRATUITEMENT est ajoutée sans condition et lue chaque nuit :
 la surveiller ne coûte rien, et une offre peut paraître demain. Sinon, l'IA lit sa page,
-et l'entreprise n'entre que si elle y trouve une offre pour le profil ; elle est relue
-au rythme de ses nouvelles offres (service.reading_due), et retirée après `discovery.trial_days` jours sans aucune offre
-(core/company_store.trial_over). Son API est recherchée à nouveau tous les
-`ai_locate_retry_days`.
+et l'entreprise n'entre que si elle y trouve une offre pour le profil. Elle est relue au
+rythme de ses nouvelles offres (service.reading_due) et retirée après
+`discovery.trial_days` jours sans aucune offre (core/company_store.trial_over). Son API
+est recherchée à nouveau tous les `ai_locate_retry_days`.
 
 Du gratuit vers le payant, avec ce qui reste du budget du run :
   1. catalogue entier (la première nuit surtout : ensuite, il est déjà suivi), pistes en

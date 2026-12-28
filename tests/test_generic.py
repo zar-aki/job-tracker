@@ -79,6 +79,12 @@ class Sitemap(unittest.TestCase):
         j = next(j for j in jobs if "Developer" in j.title)
         self.assertEqual((j.title, j.location, j.posted), ("Senior Machine Developer", "Ottawa", "2026-11-01"))
 
+    def test_closest_titles_are_opened_first(self):
+        from collect.ats.sitemap import closest
+        jobs = [ats.Job(t, t) for t in ("Data Center Technician", "Cook", "Sales Engineer", "Senior Data Engineer")]
+        self.assertEqual([j.title for j in closest(jobs, ["data engineer", "machine learning"])],
+                         ["Senior Data Engineer", "Data Center Technician", "Sales Engineer"])
+
 
 if __name__ == "__main__":
     unittest.main()
