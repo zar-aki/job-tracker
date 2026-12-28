@@ -51,6 +51,11 @@ Schéma de l'ordre des tentatives et de leur coût : [`docs/strategie_recuperati
 5. Filtre localement (mots-clés, exclusions, lieu — `match/matcher.py`, sans IA),
    déduplique contre `data/jobs_seen.csv`, envoie les nouveautés sur Telegram.
 
+**Doublons** (`core/seen_jobs.py`) : une offre est déjà vue si son lien l'est, ou si une offre au même
+titre, chez la même entreprise et au même lieu a été envoyée depuis moins de 60 jours. Exception sur
+les pages carrières : si l'ancien lien y est toujours en ligne, ce sont deux postes distincts, et le
+second est envoyé.
+
 Le message liste aussi les entreprises ajoutées ou retirées par le bot, et les sources en échec.
 
 ## Budgets et élargissement (`pipeline/widen.py`)

@@ -18,7 +18,7 @@ from core import claude_query
 from core import company_store as store
 from core import leads_store as leads
 from core.config import load_config
-from core.seen_jobs import append_jobs, load_seen
+from core.seen_jobs import load_seen, save_seen
 from pipeline import service
 from pipeline.widen import widen
 from telegram_bot import commands as telegram_bot
@@ -139,10 +139,10 @@ def main():
             waiting += 1
             logging.info(f"{c['name']}: payante, pas relue ce soir (dernière lecture : {c['ai_read']})")
             continue
-        fresh = []
+        fresh, online = [], {j.url for j in res.jobs}
         for j in out.relevant:
             j.source = c["name"]
-            if not seen.known(j):
+            if not seen.known(j, online):
                 seen.add(j)
                 fresh.append(j)
         auto = c["added_by"] == store.AUTO
@@ -164,8 +164,8 @@ def main():
     for s in sites:
         fresh = []
         for j in s.relevant:
-            if not seen.known(j, jobsite=True):
-                seen.add(j, jobsite=True)
+            if not seen.known(j):
+                seen.add(j)
                 fresh.append(j)
         from_sites += fresh
         logging.info(f"{s.label}: {s.total} offre(s), {len(s.relevant)} pertinente(s), {len(fresh)} nouvelle(s)")
@@ -211,8 +211,8 @@ def main():
         unsent = {url for url, out in outcomes.items() if out.ai_used and out.n_new}
         store.mutate(lambda cs: [c.pop("ai_read", None) for c in cs if c["url"] in unsent])
         raise
-    if new_jobs:
-        append_jobs(new_jobs)
+    if new_jobs or seen.moved:
+        save_seen(new_jobs, seen.moved)
 
 
 def run():

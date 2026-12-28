@@ -55,6 +55,7 @@ class Resume(unittest.TestCase):
                 and getattr(m, "date", None) is date]:
             p.start()
             self.addCleanup(p.stop)
+        self.http = FakeHttp(text=Page(any="page"))
         self.employers = 0                      # nouveaux employeurs vus chaque nuit sur LinkedIn
         self.active = set()                     # entreprises qui publient une offre chaque nuit
         self.cfg = build({"profile": {"keywords": ["data engineer"]}, "location": {"cities": ["Paris"]},
@@ -71,8 +72,9 @@ class Resume(unittest.TestCase):
         if "tableau d'offres" in prompt:
             kind, reply = "accès", {"job_board_urls": [f"https://{name.lower()}.com/jobs"]}
         elif "page carrières de" in prompt:
-            kind, reply = "lecture", [{"title": "Data Engineer", "location": "Paris", "score": 1,
-                                       "url": f"https://{name}/{self.night if name in self.active else 0}"}
+            # une active publie chaque nuit un NOUVEAU poste
+            kind, reply = "lecture", [{"title": f"Data Engineer {self.night if name in self.active else ''}".strip(),
+                                       "location": "Paris", "score": 1, "url": f"https://{name}/{self.night}"}
                                       ] if name in self.active or name.startswith("Vue") else []
         else:
             kind, reply, name = "web", [], ""
@@ -84,7 +86,7 @@ class Resume(unittest.TestCase):
 
     def run_night(self, send=None):
         with mock.patch.object(sys, "argv", ["bot"]), mock.patch.object(daily, "load_config", return_value=self.cfg), \
-                mock.patch.object(daily, "Http", return_value=FakeHttp(text=Page(any="page"))), \
+                mock.patch.object(daily, "Http", return_value=self.http), \
                 mock.patch.object(daily, "send_telegram", side_effect=send or self.sent.append):
             daily.main()
 
@@ -160,7 +162,31 @@ class Resume(unittest.TestCase):
         self.assertTrue(service.reading_due(c))
         self.active, self.night = {"Active"}, 1
         self.run_night()
-        self.assertIn("1. [Data Engineer — Active", self.sent[0])
+        self.assertIn("1. [Data Engineer 1 — Active", self.sent[0])
+
+    def test_offer_whose_link_changes_is_sent_once(self):
+        """Page lue par l'IA (lien différent à chaque lecture), qui devient ensuite gratuite."""
+        self.follow("Uno")
+        real, api = self.claude, {}
+
+        def claude(cmd, **kw):
+            reply = real(cmd, **kw)
+            if self.calls[-1].kind == "lecture":
+                offer = {"title": "Data Engineer", "location": "Paris", "score": 1, "url": f"https://uno.com/jobs/a?v={self.night}"}
+                reply.stdout = json.dumps({"total_cost_usd": 0.25, "result": json.dumps([offer])})
+            return reply
+        with mock.patch.object(claude_query.subprocess, "run", side_effect=claude):
+            self.run_nights(20)
+            read = self.nights("lecture", "Uno")
+            job = {"title": "Data Engineer (H/F)", "location": {"name": "Paris, France"}, "absolute_url": "https://g/1"}
+            api["https://boards-api.greenhouse.io/v1/boards/uno/jobs"] = {"jobs": [job]}
+            self.http = FakeHttp(json=api, text={"https://uno.com/jobs": '<a href="https://boards.greenhouse.io/uno">x</a>'})
+            self.run_nights(2)
+            self.assertEqual(store.load_companies({})[0]["ats"]["type"], "greenhouse")
+            api["https://boards-api.greenhouse.io/v1/boards/uno/jobs"]["jobs"].append({**job, "absolute_url": "https://g/2"})
+            self.run_nights(2)
+        self.assertEqual([i for i, m in enumerate(self.sent) if "[Data Engineer" in m], [0, 22])   # l'offre, puis un vrai second poste
+        self.assertEqual(read, [0, 1, 2, 3, 4, 5, 6, 9, 12, 19])     # un simple changement de lien ne relance pas les lectures
 
     def test_search_tries_are_configurable(self):
         for retries, days, expected in ((1, 30, [0, 30]), (0, 30, [0]), (2, 10, [0, 10, 20]), (None, 25, [0, 25, 50, 75])):

@@ -3,18 +3,20 @@
 Les messages d'alerte sont SYNTHÉTIQUES (aucun des deux sites ne documente leur
 format) ; la réponse du connecteur Indeed reprend le format réel relevé le 27/12/2026."""
 import base64
+import csv
 import gzip
 import imaplib
 import json
 import os
 import subprocess
+import tempfile
 import unittest
 from datetime import date
 from email.message import EmailMessage
 from unittest import mock
 
 from collect.jobsites import SiteResult, email_alerts, indeed_connector, site_of
-from core import claude_query
+from core import claude_query, seen_jobs
 from core.config import ConfigError, build
 from core.models import Job
 from core.seen_jobs import SeenJobs
@@ -394,24 +396,66 @@ class Dedupe(unittest.TestCase):
         return {"date_found": "2026-12-20", "source": "Acme", "title": "Data Engineer (H/F)", "company": "Acme SAS",
                 "location": "Paris, France", "url": "https://acme.com/1", **kw}
 
-    def test_same_offer_from_jobsite(self):
-        seen = SeenJobs([self.row()], self.TODAY)
-        job = lambda title="Data Engineer", company="ACME", location="Paris 2e (75)": Job(title, "https://to.indeed.com/z", company, location)
-        self.assertTrue(seen.known(job(), jobsite=True))
-        self.assertTrue(seen.known(job(title="Data Engineer - F/H", company="Acme France", location=""), jobsite=True))
-        self.assertFalse(seen.known(job(location="Lyon (69)"), jobsite=True))
-        self.assertFalse(seen.known(job(company="Globex"), jobsite=True))
-        self.assertFalse(seen.known(job(company=""), jobsite=True))
-        self.assertFalse(seen.known(job(title="Senior Data Engineer"), jobsite=True))
+    def seen(self, *rows):
+        return SeenJobs(rows or [self.row()], self.TODAY)
 
-    def test_career_page_jobs(self):
-        other = Job("Data Engineer", "https://acme.com/2", "Acme", "Paris, France")
-        self.assertFalse(SeenJobs([self.row()], self.TODAY).known(other))                      # deux postes distincts
-        self.assertTrue(SeenJobs([self.row(source="LinkedIn")], self.TODAY).known(other))      # déjà vue sur LinkedIn
+    def test_same_offer_from_jobsite(self):
+        job = lambda title="Data Engineer", company="ACME", location="Paris 2e (75)": Job(title, "https://to.indeed.com/z", company, location)
+        self.assertTrue(self.seen().known(job()))
+        self.assertTrue(self.seen().known(job(title="Data Engineer - F/H", company="Acme France", location="")))
+        self.assertFalse(self.seen().known(job(location="Lyon (69)")))
+        self.assertFalse(self.seen().known(job(company="Globex")))
+        self.assertFalse(self.seen().known(job(company="")))
+        self.assertFalse(self.seen().known(job(title="Senior Data Engineer")))
+
+    def career(self, n, **kw):
+        return Job(**{"title": "Data Engineer", "url": f"https://acme.com/{n}", "company": "Acme",
+                      "location": "Paris, France", "source": "Acme", **kw})
+
+    def test_career_page_offer_whose_link_changed(self):
+        online = {"https://acme.com/2"}                          # l'ancien lien (1) a disparu
+        self.assertTrue(self.seen().known(self.career(2), online))
+        self.assertFalse(self.seen().known(self.career(2, location="Lyon"), online))
+        self.assertFalse(self.seen().known(self.career(2, title="Data Analyst"), online))
+
+    def test_two_positions_online_together_are_distinct(self):
+        self.assertFalse(self.seen().known(self.career(2), {"https://acme.com/1", "https://acme.com/2"}))
+
+    def test_one_vanished_link_accounts_for_one_new_link(self):
+        seen, online = self.seen(), {"https://acme.com/2", "https://acme.com/3"}
+        self.assertEqual([seen.known(self.career(n), online) for n in (2, 3)], [True, False])
+        self.assertEqual(seen.moved, {"https://acme.com/1": "https://acme.com/2"})
+
+    def test_seen_on_a_jobsite_first(self):
+        row = self.row(source="LinkedIn", url="https://linkedin.com/9")
+        seen, online = self.seen(row), {"https://acme.com/1", "https://acme.com/2"}
+        self.assertEqual([seen.known(self.career(n), online) for n in (1, 2)], [True, False])      # deux postes, un seul déjà vu
+        self.assertTrue(seen.known(Job("Data Engineer", "https://linkedin.com/9b", "Acme", "Paris")))
+
+    def test_subsidiary_named_by_only_one_reading(self):
+        old = self.row(source="Kering", company="Kering")
+        gucci = self.career(2, source="Kering", company="Gucci")
+        self.assertTrue(self.seen(old).known(gucci, {gucci.url}))
+        self.assertFalse(self.seen(self.row(source="Kering", company="Balenciaga")).known(gucci, {gucci.url}))
+
+    def test_moved_links_and_new_offers_are_saved(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(seen_jobs, "CSV_PATH", os.path.join(d, "seen.csv")):
+            with open(seen_jobs.CSV_PATH, "w") as f:             # colonne ajoutée par l'utilisateur : gardée
+                f.write("date_found,source,title,company,location,url,note\n"
+                        f"{date.today()},Acme,Data Engineer,Acme,\"Paris, France\",https://acme.com/1,postulé\n")
+            seen = seen_jobs.load_seen()
+            self.assertTrue(seen.known(self.career(2), {"https://acme.com/2"}))
+            seen_jobs.save_seen([self.career(5, title="Data Analyst")], seen.moved)
+            with open(seen_jobs.CSV_PATH, newline="") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual([(r["url"], r["note"]) for r in rows], [("https://acme.com/2", "postulé"), ("https://acme.com/5", "")])
+            seen = seen_jobs.load_seen()                         # nuit suivante : un vrai second poste
+            self.assertFalse(seen.known(self.career(3), {"https://acme.com/2", "https://acme.com/3"}))
 
     def test_republished_after_a_while(self):
-        old = SeenJobs([self.row(date_found="2026-09-01")], self.TODAY)
-        self.assertFalse(old.known(Job("Data Engineer", "u", "Acme", "Paris"), jobsite=True))
+        old = self.seen(self.row(date_found="2026-09-01"))
+        self.assertFalse(old.known(Job("Data Engineer", "u", "Acme", "Paris")))
+        self.assertFalse(old.known(self.career(2), {"https://acme.com/2"}))
         self.assertTrue(old.known(Job("x", "https://acme.com/1")))                             # même adresse : toujours
 
 

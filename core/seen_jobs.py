@@ -1,9 +1,12 @@
 """Offres déjà vues (data/jobs_seen.csv) : évite de notifier deux fois la même.
 
-Une offre est reconnue par son adresse. Pour les sites d'emploi (LinkedIn, Indeed)
-cela ne suffit pas : la même offre arrive par plusieurs sources (page carrières,
-alerte LinkedIn, Indeed) et son lien Indeed change à chaque recherche. Elle est
-donc aussi reconnue par son contenu : même titre, même entreprise, même lieu."""
+Une offre est reconnue par son adresse, sinon par son contenu : même titre, même
+entreprise, même lieu. Son adresse peut en effet changer (page lue par l'IA, nouvelle
+API), et la même offre arrive par plusieurs sources (page carrières, LinkedIn, Indeed).
+
+Seule exception, pour les pages carrières : si l'offre déjà vue y est TOUJOURS en ligne
+à son ancienne adresse, la nouvelle est un autre poste au même intitulé, et compte. Les
+sites d'emploi n'y ont pas droit : le lien Indeed d'une offre change à chaque recherche."""
 from __future__ import annotations
 
 import csv
@@ -11,6 +14,8 @@ import os
 import re
 import unicodedata
 from collections import defaultdict
+from collections.abc import Collection
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from core import DATA_DIR
@@ -58,37 +63,60 @@ def _same_place(a: str, b: str) -> bool:
     return f" {city(a)} " in f" {nb} " or f" {city(b)} " in f" {na} "
 
 
+@dataclass
+class _Seen:
+    url: str
+    company: str                       # noms normalisés
+    source: str                        # entreprise suivie ("" pour un site d'emploi)
+    location: str
+
+
+def _entry(company: str, source: str, location: str, url: str) -> _Seen:
+    return _Seen(url, _company(company or source), "" if source in JOBSITES else _company(source), location or "")
+
+
+def _same_employer(a: _Seen, b: _Seen) -> bool:
+    """Même entreprise, ou même page suivie dont l'une des lectures ne précise pas la
+    filiale (« Gucci » par l'API, « Kering » par l'IA)."""
+    return _same_company(a.company, b.company) or (
+        bool(a.source) and a.source == b.source and a.source in (a.company, b.company))
+
+
 class SeenJobs:
     """Offres déjà notifiées, complétées au fil du run."""
 
     def __init__(self, rows: list[dict] = (), today: date | None = None):
         self.urls: set[str] = set()
-        self._by_title: dict[str, list[tuple[str, str, bool]]] = defaultdict(list)
+        self.moved: dict[str, str] = {}        # ancienne adresse → nouvelle, constatées ce run
+        self._by_title: dict[str, list[_Seen]] = defaultdict(list)
         oldest = ((today or date.today()) - timedelta(days=CONTENT_DAYS)).isoformat()
         for r in rows:
             self.urls.add(r["url"])
             if (r.get("date_found") or "") >= oldest:
-                self._remember(r["title"], r["company"], r["location"], r["source"] in JOBSITES)
+                self._by_title[_title(r["title"])].append(
+                    _entry(r["company"], r["source"], r["location"], r["url"]))
 
-    def _remember(self, title: str, company: str, location: str, jobsite: bool):
-        self._by_title[_title(title)].append((_company(company), location or "", jobsite))
-
-    def add(self, job: Job, jobsite: bool = False):
+    def add(self, job: Job):
         self.urls.add(job.url)
-        self._remember(job.title, job.company or job.source, job.location, jobsite)
+        self._by_title[_title(job.title)].append(_entry(job.company, job.source, job.location, job.url))
 
-    def __contains__(self, job: Job) -> bool:
-        return self.known(job)
-
-    def known(self, job: Job, jobsite: bool = False) -> bool:
-        """Déjà vue ? Une offre d'un site d'emploi est comparée par son contenu à
-        toutes les autres ; une offre de page carrières (adresse stable, une par
-        poste) seulement à celles des sites d'emploi."""
+    def known(self, job: Job, online: Collection[str] | None = None) -> bool:
+        """Déjà vue ? `online` : adresses en ligne ce soir sur la page carrières de
+        l'offre (None : offre d'un site d'emploi). Une offre reconnue à une nouvelle
+        adresse y est suivie désormais : l'ancienne ne vaut que pour UNE nouvelle."""
         if job.url in self.urls:
             return True
-        company = _company(job.company or job.source)
-        return any((jobsite or from_jobsite) and _same_company(company, c) and _same_place(job.location, loc)
-                   for c, loc, from_jobsite in self._by_title.get(_title(job.title), []))
+        new = _entry(job.company, job.source, job.location, job.url)
+        for old in self._by_title.get(_title(job.title), []):
+            if _same_employer(new, old) and _same_place(new.location, old.location) \
+                    and (online is None or old.url not in online):
+                if online is not None:
+                    first = next((k for k, v in self.moved.items() if v == old.url), old.url)
+                    self.moved[first] = job.url
+                    self.urls.add(job.url)
+                    old.url = job.url
+                return True
+        return False
 
 
 def load_seen(today: date | None = None) -> SeenJobs:
@@ -98,14 +126,21 @@ def load_seen(today: date | None = None) -> SeenJobs:
         return SeenJobs(list(csv.DictReader(f)), today)
 
 
-def append_jobs(jobs: list[Job]):
+def save_seen(jobs: list[Job], moved: dict[str, str] | None = None):
+    """Ajoute les offres notifiées, et met à jour l'adresse de celles qui en ont changé."""
+    today, rows, fields = date.today().isoformat(), [], FIELDS
+    if os.path.exists(CSV_PATH):
+        with open(CSV_PATH, newline="") as f:
+            reader = csv.DictReader(f)
+            rows, fields = list(reader), FIELDS + [c for c in reader.fieldnames or [] if c not in FIELDS]
+    for r in rows:
+        if r["url"] in (moved or {}):
+            r.update(url=moved[r["url"]], date_found=today)
+    rows += [{"date_found": today, "source": j.source, "title": j.title, "company": j.company or j.source,
+              "location": j.location, "url": j.url} for j in jobs]
     os.makedirs(os.path.dirname(CSV_PATH), exist_ok=True)
-    new_file = not os.path.exists(CSV_PATH)
-    with open(CSV_PATH, "a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDS)
-        if new_file:
-            writer.writeheader()
-        for j in jobs:
-            row = {"source": j.source, "title": j.title, "company": j.company or j.source,
-                   "location": j.location, "url": j.url}
-            writer.writerow({**row, "date_found": date.today().isoformat()})
+    with open(CSV_PATH + ".tmp", "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+    os.replace(CSV_PATH + ".tmp", CSV_PATH)
