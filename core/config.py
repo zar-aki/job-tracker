@@ -28,10 +28,15 @@ DEFAULTS: dict = {
     "profile": {"keywords": [], "exclude_keywords": [], "experience_level": "", "languages": []},
     "location": {"countries": [], "cities": [], "remote_ok": False},
     "companies": [],
-    # Module 1 — découverte (/discover dans Telegram, jamais automatique)
+    # Module 1 — découverte : élargissement automatique (pipeline/widen.py) et /discover
     "discovery": {
-        "max_new": 5,                  # entreprises proposées par demande
-        "max_budget_usd": 0.30,        # budget IA d'une demande
+        "auto": True,                  # ajoute seul, à l'essai, de nouvelles entreprises
+        "tries_per_run": 20,           # entreprises essayées gratuitement par run
+        "max_added_per_run": 5,        # entreprises ajoutées au plus par run
+        "trial_days": 30,              # sans aucune offre pendant ce délai : retirée (ajouts du bot seulement)
+        "retry_days": 90,              # délai avant de réessayer une entreprise écartée
+        "max_new": 5,                  # entreprises proposées par /discover
+        "max_budget_usd": 0.30,        # budget IA d'une recherche web
         # Angles de recherche, un par jour en rotation (défaut : discovery/ai_search.py)
         "angles": [],
     },

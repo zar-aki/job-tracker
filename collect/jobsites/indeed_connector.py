@@ -25,6 +25,7 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 
 from core import claude_query
+from core.countries import country_code
 from core.models import Job
 
 from . import SiteResult, is_remote
@@ -33,23 +34,6 @@ from . import SiteResult, is_remote
 TOOLS = ["mcp__indeed__search_jobs", "mcp__claude_ai_Indeed__search_jobs", "mcp__Indeed__search_jobs"]
 SETUP = ("connecteur non connecté : `claude mcp add --transport http --scope user indeed "
          "https://mcp.indeed.com/claude/mcp` puis `claude mcp login indeed`")
-
-COUNTRY_CODES = {
-    "france": "FR", "canada": "CA", "belgique": "BE", "belgium": "BE", "suisse": "CH", "switzerland": "CH",
-    "luxembourg": "LU", "allemagne": "DE", "germany": "DE", "espagne": "ES", "spain": "ES", "italie": "IT",
-    "italy": "IT", "pays bas": "NL", "netherlands": "NL", "portugal": "PT", "irlande": "IE", "ireland": "IE",
-    "royaume uni": "GB", "united kingdom": "GB", "uk": "GB", "etats unis": "US", "états unis": "US",
-    "united states": "US", "usa": "US", "us": "US", "autriche": "AT", "austria": "AT", "suède": "SE",
-    "sweden": "SE", "danemark": "DK", "denmark": "DK", "pologne": "PL", "poland": "PL",
-    "australie": "AU", "australia": "AU", "singapour": "SG", "singapore": "SG",
-}
-
-
-def country_code(name: str) -> Optional[str]:
-    name = name.strip()
-    if re.fullmatch(r"[A-Z]{2}", name):
-        return "GB" if name == "UK" else name
-    return COUNTRY_CODES.get(re.sub(r"[\W_]+", " ", name.casefold()).strip())
 
 
 def places(cfg: dict) -> tuple[list[tuple[str, str]], Optional[str]]:

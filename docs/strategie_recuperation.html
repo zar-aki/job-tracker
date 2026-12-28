@@ -58,7 +58,7 @@ h1{font-size:24px;margin:0 0 4px}.sub{color:var(--mute);margin:0 0 22px}
 <div class="step" style="--c:var(--cpu)"><div class="n">10</div><div><div class="t"><span class="tier tB">B</span>Apprentissage par navigateur</div><div class="d">Si l'étape 9 n'a rien donné de satisfaisant : Chromium ouvre la page une fois et repère la requête qui charge les offres, ensuite rejouée sans navigateur. Jamais sur une page qui refuse les robots.</div></div><div class="cost"><b>Gratuit</b>30 à 120 s de calcul, une fois</div></div>
 <div class="arrow">toujours aucune offre ↓</div>
 <div class="phase"><span class="tier tD">D</span>Dernier recours</div>
-<div class="step" style="--c:var(--ai2)"><div class="n">11</div><div><div class="t">Repli IA : lecture de la page</div><div class="d">L'IA lit la page et renvoie les offres pertinentes. Rien n'est mémorisé : l'opération se répète à chaque run.</div></div><div class="cost"><b>≤ 0,25 $ par run</b>par entreprise</div></div>
+<div class="step" style="--c:var(--ai2)"><div class="n">11</div><div><div class="t">Repli IA : lecture de la page</div><div class="d">L'IA lit la page et renvoie les offres pertinentes. Rien n'est mémorisé : l'opération se répète à chaque run. Elle passe donc après les recherches d'API (étape 9) de toutes les entreprises ; les pages qui ne donnent plus rien passent en tout dernier, avec une lecture garantie par semaine.</div></div><div class="cost"><b>≤ 0,25 $ par run</b>par entreprise</div></div>
 
 <div class="note"><h2>Comment l'ordre est choisi</h2><ul>
 <li><span class="ok">La qualité d'abord :</span> toutes les sources A gratuites passent avant le JSON du site (B), qui passe avant les sources reconstruites (C). L'IA payée à chaque run (D) reste le dernier recours.</li>

@@ -34,9 +34,16 @@ companies: []
 # Toutes les valeurs par défaut sont dans core/config.py (DEFAULTS) : ne garde ici
 # que ce que tu veux changer. Une clé inconnue arrête le programme avec un message.
 
-discovery:                       # 1. trouver de nouvelles entreprises (/discover, jamais automatique)
-  max_new: 5                     # entreprises proposées par demande
-  max_budget_usd: 0.30           # budget IA d'une demande
+discovery:                       # 1. trouver de nouvelles entreprises
+  # Élargissement automatique : chaque nuit, le bot essaie de nouvelles entreprises,
+  # d'abord gratuitement, puis avec ce qui reste de `pipeline.max_budget_usd_run`.
+  # false = rien n'est ajouté ni retiré sans toi.
+  auto: true
+  tries_per_run: 20              # entreprises essayées gratuitement par nuit
+  max_added_per_run: 5           # entreprises ajoutées au plus par nuit
+  trial_days: 30                 # ajoutée par le bot et sans aucune offre pendant ce délai : retirée
+  max_new: 5                     # entreprises proposées par /discover
+  max_budget_usd: 0.30           # budget IA d'une recherche web
 
 collect:                         # 2. récupérer les offres
   # Apprentissage par navigateur (node + playwright) : pour une page dont l'API
@@ -98,6 +105,7 @@ pipeline:                        # orchestration et notification Telegram
   max_results_per_run: 30        # nouvelles offres notifiées par run
   # Plafond de dépense IA du run entier : une fois atteint, les appels restants
   # sont reportés au lendemain. Protège aussi d'un futur modèle plus cher.
+  # Ordre des dépenses : README, « Budget et élargissement ».
   max_budget_usd_run: 2.00
 
 ai:                              # appel à claude -p (découverte, repli IA)

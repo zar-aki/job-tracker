@@ -1,7 +1,8 @@
 """Suggestions d'employeurs par recherche web (`claude -p`, WebSearch).
 
-Seule source de découverte payante : un appel par demande, budget plafonné
-par `discovery.max_budget_usd` (config.yaml)."""
+Seule source de découverte payante : un appel par demande (`/discover`) ou par run
+(élargissement automatique, s'il reste du budget), plafonné par
+`discovery.max_budget_usd` (config.yaml)."""
 from __future__ import annotations
 
 import logging
@@ -55,10 +56,11 @@ def build_prompt(profile: dict, location: dict, known_names: set[str], max_new: 
     )
 
 
-def discover_companies(cfg: dict, known_names: set[str]) -> tuple[list[dict], float, str | None]:
+def discover_companies(cfg: dict, known_names: set[str],
+                       max_new: int | None = None) -> tuple[list[dict], float, str | None]:
     """Retourne (suggestions {name, careers_url, reason}, coût USD, erreur|None)."""
     d = cfg["discovery"]
-    max_new = d["max_new"]
+    max_new = max_new or d["max_new"]
     angle = pick_angle(d.get("angles"))
     logging.info(f"Découverte : angle « {angle} »")
     res = ask(build_prompt(cfg["profile"], cfg["location"], known_names, max_new, angle), cfg["ai"],

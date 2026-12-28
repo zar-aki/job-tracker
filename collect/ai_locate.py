@@ -4,7 +4,7 @@ reconnue (page maison, page carrières qui refuse les robots), `claude -p`
 (Workday, Greenhouse, iCIMS…). L'adresse proposée n'est retenue que si un de nos
 connecteurs la reconnaît ET en tire des offres ; elle est alors mémorisée et le
 relevé quotidien redevient gratuit. À la différence du repli IA, aucun appel
-n'est refait à chaque run."""
+n'est refait à chaque run. C'est donc la dépense prioritaire du bot."""
 from __future__ import annotations
 
 import logging
@@ -14,7 +14,7 @@ from typing import Optional
 
 from collect import ats
 from collect.ats import Board, FetchError, Job
-from core.claude_query import ask_json
+from core.claude_query import TIMED_OUT, ask_json
 
 MAX_URLS = 3
 EXAMPLES = ("{x}.wd5.myworkdayjobs.com/{site}, boards.greenhouse.io/{x}, jobs.lever.co/{x}, "
@@ -30,11 +30,15 @@ class Located:
     cost: float = 0.0
     error: Optional[str] = None
     urls: list[str] = field(default_factory=list)   # adresses proposées par l'IA
+    url: Optional[str] = None                       # celle qui a donné `board`
+    attempted: bool = True     # False : l'IA n'a pas pu chercher (plafond, abonnement épuisé…)
 
 
-def build_prompt(name: str, url: str) -> str:
+def build_prompt(name: str, url: Optional[str]) -> str:
+    known = f" (page carrières : {url})" if url else (
+        " (si c'est un cabinet de recrutement ou une agence d'intérim, et non un employeur direct, réponds [])")
     return (
-        f"Trouve le tableau d'offres d'emploi PUBLIC de l'entreprise « {name} » (page carrières : {url}) "
+        f"Trouve le tableau d'offres d'emploi PUBLIC de l'entreprise « {name} »{known} "
         f"chez son prestataire de recrutement (ATS), par exemple : {EXAMPLES}. "
         "Utilise WebSearch (et WebFetch si besoin). Donne l'adresse de la LISTE des offres, pas d'une offre "
         "isolée, et seulement si elle appartient bien à cette entreprise (pas un homonyme, pas un agrégateur "
@@ -61,9 +65,12 @@ def stamp(loc: Located) -> dict:
             "urls": loc.urls, **({"error": loc.error} if loc.error else {})}
 
 
-def locate(name: str, url: str, cfg: dict, http, queries=None) -> Located:
-    data, cost, err = ask_json(build_prompt(name, url), cfg["ai"], cfg["collect"]["ai_locate_budget_usd"], label=name)
-    loc = Located(cost=cost, error=err)
+def locate(name: str, url: Optional[str], cfg: dict, http, queries=None) -> Located:
+    """`url` : page carrières si elle est connue. Un essai n'est refait qu'après
+    `ai_locate_retry_days` : il n'est lancé qu'avec tout son budget."""
+    data, cost, err = ask_json(build_prompt(name, url), cfg["ai"], cfg["collect"]["ai_locate_budget_usd"],
+                               label=name, whole=True)
+    loc = Located(cost=cost, error=err, attempted=not err or cost > 0 or err == TIMED_OUT)
     urls = data.get("job_board_urls") if isinstance(data, dict) else data if isinstance(data, list) else []
     loc.urls = [u for u in (urls or []) if isinstance(u, str) and u.startswith("http")][:MAX_URLS]
     pending = None    # ATS reconnu dans l'adresse mais momentanément indisponible (429, 5xx)
@@ -73,7 +80,7 @@ def locate(name: str, url: str, cfg: dict, http, queries=None) -> Located:
         except FetchError as e:
             board = ats.from_url(u)
             if board and e.transient and not pending:
-                pending = (board, f"API {ats.label(board.ats)} trouvée par l'IA, momentanément indisponible ({e})")
+                pending = (board, f"API {ats.label(board.ats)} trouvée par l'IA, momentanément indisponible ({e})", u)
             logging.info(f"{name}: adresse proposée par l'IA inutilisable ({u} : {e})")
             continue
         if board is None or board.ats == "learned":
@@ -82,15 +89,15 @@ def locate(name: str, url: str, cfg: dict, http, queries=None) -> Located:
             jobs = ats.fetch_jobs(board, http, queries)
         except FetchError as e:
             if e.transient and not pending:
-                pending = (board, f"API {ats.label(board.ats)} trouvée par l'IA, momentanément indisponible ({e})")
+                pending = (board, f"API {ats.label(board.ats)} trouvée par l'IA, momentanément indisponible ({e})", u)
             logging.info(f"{name}: adresse proposée par l'IA inutilisable ({u} : {e})")
             continue
         if jobs:
-            loc.board, loc.jobs, loc.error = board, jobs, None
+            loc.board, loc.jobs, loc.error, loc.url = board, jobs, None, u
             return loc
     if pending:
         # mémorisée quand même : le relevé de demain réessaie l'API, sans nouvel appel IA
-        loc.board, loc.error = pending
+        loc.board, loc.error, loc.url = pending
         return loc
     if not loc.error:
         loc.error = "IA : aucune adresse exploitable" if loc.urls else "IA : tableau d'offres introuvable"

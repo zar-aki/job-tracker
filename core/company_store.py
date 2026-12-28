@@ -10,7 +10,7 @@ import json
 import os
 import re
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 from typing import Callable
 from urllib.parse import urlsplit, urlunsplit
 
@@ -18,6 +18,7 @@ from core import DATA_DIR
 
 JSON_PATH = os.path.join(DATA_DIR, "companies.json")
 LOCK_PATH = os.path.join(DATA_DIR, ".companies.lock")
+AUTO = "auto"            # `added_by` d'une entreprise ajoutée à l'essai par le bot
 
 
 def normalize_url(url: str) -> str:
@@ -62,7 +63,7 @@ def new_company(url: str, name: str | None = None, added_by: str = "config") -> 
 
 
 @contextmanager
-def _locked():
+def locked():
     os.makedirs(DATA_DIR, exist_ok=True)
     with open(LOCK_PATH, "w") as lf:
         fcntl.flock(lf, fcntl.LOCK_EX)
@@ -96,7 +97,7 @@ def seed_from_config(cfg: dict) -> list[dict]:
 
 def load_companies(cfg: dict | None = None) -> list[dict]:
     """Charge la base ; au tout premier run, la crée depuis `companies:` de config.yaml."""
-    with _locked():
+    with locked():
         companies = _read()
         if companies is None:
             companies = seed_from_config(cfg or {})
@@ -107,7 +108,7 @@ def load_companies(cfg: dict | None = None) -> list[dict]:
 def mutate(fn: Callable[[list[dict]], object], cfg: dict | None = None):
     """Relit la base sous verrou, applique `fn(companies)` (qui modifie la liste
     en place) puis réécrit. Retourne la valeur de `fn`."""
-    with _locked():
+    with locked():
         companies = _read()
         if companies is None:
             companies = seed_from_config(cfg or {})
@@ -158,7 +159,7 @@ def remove_company(companies: list[dict], ref: str) -> dict | None:
 
 def record_check(company: dict, status: str, error: str | None, jobs_total: int,
                  jobs_relevant: int, ats: dict | None, ai_locate: dict | None = None,
-                 upgrade: dict | None = None):
+                 upgrade: dict | None = None, ai_read: str | None = None):
     """Met à jour la fiche après un contrôle. `ats=None` efface la détection
     (à refaire au prochain run)."""
     s = company["stats"]
@@ -176,3 +177,15 @@ def record_check(company: dict, status: str, error: str | None, jobs_total: int,
         company["ai_locate"] = ai_locate   # recherche IA de l'API : pas refaite avant l'échéance
     if upgrade:
         company["upgrade"] = upgrade       # recherche d'une meilleure source : idem
+    if ai_read:
+        company["ai_read"] = ai_read       # dernière lecture de la page par l'IA
+
+
+def trial_over(company: dict, days: int) -> bool:
+    """Entreprise ajoutée par le bot et sans AUCUNE offre pertinente depuis `days`
+    jours, quelle que soit la façon de la lire (API ou IA). Une entreprise ajoutée par
+    l'utilisateur n'est jamais concernée ; une panne ou une lecture reportée ne prouve rien."""
+    s = company["stats"]
+    if company["added_by"] != AUTO or s["last_status"] == "error":
+        return False
+    return date.fromisoformat(s["last_hit_at"] or company["added_at"]) <= date.today() - timedelta(days=days)

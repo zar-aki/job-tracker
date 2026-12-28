@@ -80,8 +80,9 @@ def format_usage(usage: dict | None) -> list[str]:
 
 
 def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict | None = None,
-                  sites: list = ()) -> str:
-    """Message du run quotidien : nouvelles offres, entreprises et sites d'emploi vérifiés, problèmes."""
+                  sites: list = (), added: list[tuple[str, str, int]] = (), expired: list[str] = ()) -> str:
+    """Message du run quotidien : nouvelles offres, entreprises et sites d'emploi vérifiés,
+    entreprises ajoutées à l'essai (nom, source, offres) ou retirées, problèmes."""
     site_labels = {s.label for s in sites}
     date_str = datetime.now().strftime("%A %d %B %Y").capitalize()
     lines = [f"🧭 *Job Alert — {len(jobs)} nouvelle(s) offre(s)*", f"📅 {date_str}", ""]
@@ -99,6 +100,11 @@ def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict
         if not s.errors or s.total:
             detail = s.note if s.note and not s.total else f"{s.total} offre(s), {len(s.relevant)} pertinente(s)"
             lines.append(f"📬 {s.label} : {escape_md(detail)}")
+    if added:
+        lines.append(f"🌱 {len(added)} entreprise(s) ajoutée(s) à l'essai (/remove <nom> pour la retirer) :")
+        lines += [f"• {escape_md(name)} — {escape_md(source)}, {n} offre(s) pertinente(s)" for name, source, n in added]
+    if expired:
+        lines.append("🍂 Retirée(s), aucune offre pour toi pendant l'essai : " + escape_md(", ".join(expired)))
     if problems:
         lines.append("⚠️ À vérifier : " + escape_md("; ".join(problems)))
     lines += format_usage(usage)

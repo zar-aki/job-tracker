@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
+from core.countries import country_names
 from core.models import Job
 
 _NON_ALNUM = re.compile(r"[^\w]+", re.UNICODE)
@@ -69,6 +70,26 @@ def location_ok(job: Job, location_cfg: dict, keep_unknown: bool = True) -> bool
     if not cities:  # aucune contrainte de lieu configurée
         return True
     return any(contains(loc, c) for c in cities)
+
+
+def convincing(job: Job, cfg: dict) -> bool:
+    """Offre retenue qui suffit à ajouter une entreprise sans demander : le TITRE
+    correspond (un mot-clé cité dans la description ne prouve rien : « HR Business
+    Partner » d'une société de cloud) et le lieu est sûr."""
+    title_only = keyword_score(Job(job.title, job.url), cfg["profile"].get("keywords", []))
+    return title_only >= cfg["match"]["strictness"] and in_zone(job, cfg["location"])
+
+
+def in_zone(job: Job, location_cfg: dict) -> bool:
+    """Le lieu cite-t-il une ville ou un pays recherché ? Plus strict que
+    `location_ok`, qui accepte aussi un lieu absent et tout télétravail (« Remote -
+    US » pour une recherche en France)."""
+    loc = norm(job.location)
+    cities, countries = location_cfg.get("cities") or [], location_cfg.get("countries") or []
+    if not cities and not countries:
+        return True
+    return any(contains(loc, c) for c in cities) or any(
+        f" {norm(n).strip()} " in loc for c in countries for n in country_names(c))
 
 
 def filter_jobs(jobs: list[Job], cfg: dict, prefiltered: bool = False,

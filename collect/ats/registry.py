@@ -395,6 +395,36 @@ def _sibling_careers(url: str, http: Http, specific: list, unsure: list) -> Opti
     return found[0] if found else None
 
 
+def find_by_name(name: str, http: Http) -> Optional[Board]:
+    """API d'une entreprise dont on ne connaît que le nom (vue dans une alerte
+    LinkedIn ou Indeed) : sondes par nom, sans page carrières ni IA."""
+    _load_providers()
+    return _probe("", name, [], http)
+
+
+# Adresse publique du tableau d'offres, pour les ATS que la sonde par nom reconnaît.
+_PUBLIC = {
+    "greenhouse": "https://boards.greenhouse.io/{token}",
+    "lever": "https://jobs.lever.co/{token}",
+    "ashby": "https://jobs.ashbyhq.com/{token}",
+    "smartrecruiters": "https://careers.smartrecruiters.com/{token}",
+    "recruitee": "https://{token}.recruitee.com",
+    "teamtailor": "https://{token}.teamtailor.com",
+    "personio": "https://{token}.jobs.personio.{tld}",
+    "bamboohr": "https://{token}.bamboohr.com/careers",
+    "workable": "https://apply.workable.com/{token}",
+    "rippling": "https://ats.rippling.com/{token}/jobs",
+    "workday": "https://{tenant}.{wd}.myworkdayjobs.com/{site}",
+    "eightfold": "https://{hosts}/careers",
+}
+
+
+def public_url(board: Board) -> str:
+    """Adresse à enregistrer pour une entreprise trouvée par son nom ; `from_url` la reconnaît."""
+    url = _PUBLIC[board.ats].format(**board.params)
+    return url.replace("jobs.lever.co", "jobs.eu.lever.co") if board.params.get("eu") else url
+
+
 def alternative(url: str, name: Optional[str], failed: Board, http: Http) -> Optional[Board]:
     """Autre source publique quand l'ATS détecté refuse le relevé (défi
     anti-robot, 403/429) : sonde par nom (NVIDIA : Workday limité → Eightfold).

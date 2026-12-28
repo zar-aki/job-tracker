@@ -15,12 +15,14 @@ objets du socle (`Job`, entreprise suivie, config) et seul `pipeline/` les encha
 ```
 core/          socle : modèle Job, config.yaml, liste d'entreprises, offres déjà vues, appel claude -p
 discovery/  1. trouver de nouvelles entreprises → suggestions {name, careers_url}
+               (catalogue gratuit, recherche web par IA)
 collect/    2. récupérer les offres d'une page carrières → liste de Job
                ats/ (détection d'API + connecteurs), tracker, repli navigateur (learn/), repli IA
                jobsites/ (LinkedIn et Indeed : alertes e-mail, connecteur Indeed)
 match/      3. garder les offres adaptées au profil → Job retenus, avec score
 telegram_bot/ 4. commandes (/add, /list, /discover…) et récapitulatif quotidien
-pipeline/      orchestration : service (opérations unitaires), daily (run cron, --listen)
+pipeline/      orchestration : service (opérations unitaires), daily (run cron, --listen),
+               widen (élargissement automatique)
 benchmark/     banc d'essai ; tests/ : tests unitaires sans réseau
 ```
 
@@ -45,10 +47,43 @@ Schéma de l'ordre des tentatives et de leur coût : [`docs/strategie_recuperati
    L'ordre suit la **qualité d'abord, le coût ensuite**.
 3. **LinkedIn et Indeed**, si activés (`collect.jobsites`) : lit les alertes e-mail reçues et interroge le
    connecteur Indeed (voir plus bas).
-4. Filtre localement (mots-clés, exclusions, lieu — `match/matcher.py`, sans IA),
+4. **Élargit** la liste avec de nouvelles entreprises, à l'essai (voir ci-dessous).
+5. Filtre localement (mots-clés, exclusions, lieu — `match/matcher.py`, sans IA),
    déduplique contre `data/jobs_seen.csv`, envoie les nouveautés sur Telegram.
 
-Le message liste aussi les sources en échec ou non supportées.
+Le message liste aussi les entreprises ajoutées à l'essai ou retirées, et les sources en échec.
+
+## Budget et élargissement (`pipeline/widen.py`)
+
+Lire une entreprise par son API est gratuit. Faire lire sa page par l'IA se paie chaque nuit,
+alors que trouver son API ne se paie qu'une fois. Le budget du run
+(`pipeline.max_budget_usd_run`, 2 $) est donc dépensé dans cet ordre :
+
+1. recherche Indeed par son connecteur, si elle est activée (environ un centime) ;
+2. **recherche de l'API** des entreprises qui n'en ont pas (0,15 $ au plus par essai) ;
+3. lecture par l'IA des pages restées sans API et **utiles** : une offre pertinente depuis
+   30 jours, jamais lues, ou pas lues depuis une semaine ;
+4. **nouvelles entreprises**, avec ce qui reste ;
+5. lecture par l'IA des autres pages sans API.
+
+Plus la liste est gratuite, plus l'élargissement a de budget. Il va du gratuit vers le payant et
+s'arrête à 5 ajouts par nuit :
+
+- 20 essais **gratuits** : pistes en attente, employeurs vus dans les offres LinkedIn / Indeed
+  (si ces sites sont activés), puis catalogue de 268 entreprises déjà lues sans IA par le banc d'essai ;
+- recherche IA de l'API des pistes sérieuses qui n'en ont pas de reconnue ;
+- recherche web de nouveaux employeurs, qui demande autant de noms que le reste du budget
+  permet d'en identifier (11 avec 2 $, aucun sous 0,45 $).
+
+Une entreprise n'est ajoutée que si ses offres se lisent **sans IA** et qu'au moins une correspond
+par son **titre** et son **lieu**. Le récapitulatif l'annonce (🌱) ; `/remove` la retire
+et elle n'est plus jamais reproposée. **À l'essai** : elle est retirée si elle n'a **aucune** offre
+pertinente pendant 30 jours. Ne sont jamais retirées les entreprises que tu as ajoutées, ni celles
+qui donnent des offres, même si leur API disparaît et que l'IA doit les lire. `/add` avec
+l'adresse d'une entreprise à l'essai la garde définitivement.
+
+`discovery.auto: false` désactive tout l'élargissement. `--no-ai` et `--dry-run` n'utilisent que
+les essais gratuits ; `--only` n'élargit pas.
 
 ## Ajouter des entreprises
 
@@ -57,10 +92,10 @@ Le message liste aussi les sources en échec ou non supportées.
 | Commande | Effet |
 |---|---|
 | `/add <url> [nom]` | ajoute la page, détecte l'API, renvoie un aperçu immédiat (l'adresse peut aussi être directement celle de l'ATS : `https://x.wd5.myworkdayjobs.com/Site`, `boards.greenhouse.io/x`… — utile quand la page carrières n'est pas reconnue) |
-| `/remove <n°\|nom\|url>` | retire une entreprise |
-| `/list` | liste numérotée avec état (✅ ok, ⚠️ erreur, ❓ non supportée) |
+| `/remove <n°\|nom\|url>` | retire une entreprise, qui ne sera plus reproposée |
+| `/list` | liste numérotée avec état (✅ ok, ⚠️ erreur, ❓ non supportée ; 🌱 à l'essai) |
 | `/check <n°\|nom>` | offres pertinentes de cette entreprise maintenant ; aussi `/check linkedin`, `/check indeed` |
-| `/discover` | propose de nouvelles entreprises (recherche web par IA, budget `discovery.max_budget_usd`) ; chaque page proposée est vérifiée (API reconnue ?) et livrée avec sa commande `/add` prête à copier — rien n'est ajouté automatiquement |
+| `/discover` | propose de nouvelles entreprises (recherche web par IA, budget `discovery.max_budget_usd`) ; chaque page proposée est vérifiée (API reconnue ?) et livrée avec sa commande `/add` prête à copier — cette commande n'ajoute rien elle-même |
 
 Coller directement une ou plusieurs URLs équivaut à `/add`.
 
@@ -338,20 +373,21 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
 |---|---|---|
 | `profile`, `location` | match, discovery, repli IA | mots-clés, exclusions, niveau, pays, villes, `remote_ok` |
 | `companies` | — | liste de départ (copiée dans `data/companies.json` au 1er run) |
-| `discovery` | 1. découverte | `max_new`, `max_budget_usd`, `angles` (angle de recherche du jour, en rotation) |
+| `discovery` | 1. découverte | `auto`, `tries_per_run`, `max_added_per_run`, `trial_days`, `retry_days` (élargissement automatique) ; `max_new` (`/discover`), `max_budget_usd`, `angles` (angle de recherche du jour, en rotation) |
 | `collect` | 2. récupération | `learning_enabled`, `ai_locate_enabled`, `ai_locate_budget_usd`, `ai_locate_retry_days`, `ai_fallback_enabled`, `ai_fallback_budget_usd` ; `network` (délai, essais, pause entre requêtes, `slow_domains`) ; `learning.capture_timeout_seconds` ; `max_jobs` (plafond d'offres par ATS, ex. `{workday: 200}`) |
 | `collect.jobsites` | LinkedIn et Indeed | `linkedin`, `indeed` : `true` pour activer le site (défaut : `false`) |
 | `collect.email_alerts` | LinkedIn et Indeed | `imap_host`, `imap_port`, `folder`, `lookback_days`, `max_messages`, `trust_location`, `senders` (expéditeurs lus, par site) |
 | `collect.indeed_connector` | Indeed | `enabled`, `country`, `locations`, `max_searches`, `max_age_days`, `trust_location`, `budget_usd` |
 | `match` | 3. adéquation | `strictness`, `keep_unknown_location` |
-| `pipeline` | orchestration, notification | `max_workers`, `max_results_per_source`, `max_results_per_jobsite`, `max_results_per_run`, `max_budget_usd_run` (plafond IA du run : au-delà, appels reportés au lendemain) |
+| `pipeline` | orchestration, notification | `max_workers`, `max_results_per_source`, `max_results_per_jobsite`, `max_results_per_run`, `max_budget_usd_run` (plafond IA du run, ou du jour avec `--listen` : au-delà, appels reportés au lendemain) |
 | `ai` | appel `claude -p` | `claude_bin`, `timeout_seconds`, `model` / `fallback_model` (alias `haiku` / `sonnet` : dernière version de chaque gamme ; le modèle réel et le coût du run sont affichés dans Telegram), `effort` (`low`, `medium`, `high`) |
 | `.env` | Telegram, alertes e-mail | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `MAIL_USER`, `MAIL_APP_PASSWORD` (secrets, non versionnés) |
 
 - `match.strictness` (0–1) : score = meilleur mot-clé, en fraction de ses mots
   trouvés dans le **titre** (« cloud security engineer » vs « Cloud Security
   Project Manager » = 0,67) ; à défaut 0,6 × cette fraction dans la description.
-  1 = phrase exacte, 0,6 (défaut) ≈ 2 mots sur 3, 0 = tout passe.
+  1 = phrase exacte, 0,6 (défaut) ≈ 2 mots sur 3, 0 = tout passe. À 0,6, une offre dont seule la
+  description cite un mot-clé passe aussi ; 0,65 ne garde que les titres.
 - `collect.ai_locate_enabled` / `ai_locate_budget_usd` (0,15 $) / `ai_locate_retry_days`
   (30) : recherche IA ponctuelle de l'API — quelques centimes une fois par
   entreprise (Pfizer : 0,08 $), au lieu du repli IA à chaque run.
@@ -379,9 +415,12 @@ python3 -m unittest discover -s . -t .             # tests (sans réseau)
 | `pipeline/daily.py` | Run quotidien, mode `--listen` |
 | `pipeline/service.py` | Contrôler / ajouter une entreprise, découverte vérifiée |
 | `core/models.py` | Modèle `Job` partagé |
+| `pipeline/widen.py` | Élargissement automatique |
 | `core/company_store.py` | Liste d'entreprises (verrou de fichier) |
+| `core/leads_store.py` | Entreprises déjà essayées ou refusées (`data/leads.json`) |
 | `core/seen_jobs.py`, `core/config.py`, `core/claude_query.py` | Offres déjà vues, config, appel `claude -p` |
 | `discovery/ai_search.py` | Suggestions d'entreprises par recherche web |
+| `discovery/catalog.py` | Catalogue gratuit, tiré du banc d'essai |
 | `collect/ats/` | Détection d'API et connecteurs ATS |
 | `collect/tracker.py` | API en cache, redétection, source alternative, gestion des erreurs |
 | `collect/ai_locate.py` | Recherche IA ponctuelle de l'adresse de l'API (mémorisée) |

@@ -41,6 +41,8 @@ def _extract_json(text: str):
 # dernière version de chaque gamme, et le modèle de secours peut prendre le relais.
 # Le modèle réel est donc relevé dans la réponse (modelUsage) et affiché.
 MIN_CALL_BUDGET_USD = 0.03      # en dessous, un appel n'a pas de quoi aboutir : reporté
+CAP_REACHED = "plafond IA du run atteint (reporté au prochain run)"
+TIMED_OUT = "IA : délai dépassé"
 _run = {"cap": None, "spent": 0.0, "models": [], "skipped": []}
 
 
@@ -55,14 +57,27 @@ def run_usage() -> dict:
     return {"spent": _run["spent"], "models": list(_run["models"]), "skipped": list(_run["skipped"])}
 
 
-def _budget(budget_usd: float, label: str) -> float | None:
-    if _run["cap"] is None:
-        return budget_usd
-    left = _run["cap"] - _run["spent"]
-    if left < MIN_CALL_BUDGET_USD:
-        _run["skipped"].append(label or "appel IA")
+def left() -> float:
+    """Reste à dépenser pour ce run (infini sans plafond)."""
+    return float("inf") if _run["cap"] is None else max(0.0, _run["cap"] - _run["spent"])
+
+
+def can_afford(budget_usd: float) -> bool:
+    """Le reste du run couvre-t-il (à 20 % près) un appel de ce budget ? Lancé avec
+    trop peu, il serait interrompu avant sa réponse : payé pour rien."""
+    return left() >= 0.8 * min(budget_usd, _run["cap"] or budget_usd)
+
+
+def postpone(label: str):
+    """Appel reporté au prochain run, signalé dans le récapitulatif."""
+    _run["skipped"].append(label or "appel IA")
+
+
+def _budget(budget_usd: float, label: str, whole: bool = False) -> float | None:
+    if left() < MIN_CALL_BUDGET_USD or (whole and not can_afford(budget_usd)):
+        postpone(label)
         return None
-    return min(budget_usd, left)
+    return min(budget_usd, left())
 
 
 def _command(prompt: str, ai_cfg: dict, budget: float, output: str, tools: list[str]) -> list[str]:
@@ -86,18 +101,19 @@ def _account(outer: dict) -> float:
     return cost
 
 
-def _call(prompt: str, ai_cfg: dict, budget_usd: float, label: str):
-    """Lance `claude -p`. Retourne (texte de la réponse | None, coût, erreur | None, délai dépassé)."""
-    budget = _budget(budget_usd, label)
+def _call(prompt: str, ai_cfg: dict, budget_usd: float, label: str, whole: bool = False):
+    """Lance `claude -p`. Retourne (texte de la réponse | None, coût, erreur | None, délai dépassé).
+    `whole` : reporté si le reste du run ne couvre pas tout le budget de l'appel."""
+    budget = _budget(budget_usd, label, whole)
     if budget is None:
-        return None, 0.0, "plafond IA du run atteint (reporté au prochain run)", False
+        return None, 0.0, CAP_REACHED, False
     cmd = _command(prompt, ai_cfg, budget, "json", ["--allowedTools", "WebSearch", "WebFetch"])
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=ai_cfg["timeout_seconds"])
         outer = json.loads(result.stdout)
     except subprocess.TimeoutExpired as e:
         logging.warning(f"claude -p timed out: {e}")
-        return None, 0.0, "IA : délai dépassé", True
+        return None, 0.0, TIMED_OUT, True
     except Exception as e:
         logging.warning(f"claude -p failed: {e}")
         return None, 0.0, f"IA : {e.__class__.__name__}", False
@@ -123,9 +139,10 @@ def ask(prompt: str, ai_cfg: dict, budget_usd: float, label: str = "") -> QueryR
     return QueryResult(None, None, [], cost, bool(err), timed_out)
 
 
-def ask_json(prompt: str, ai_cfg: dict, budget_usd: float, label: str = "") -> tuple[object, float, str | None]:
+def ask_json(prompt: str, ai_cfg: dict, budget_usd: float, label: str = "",
+             whole: bool = False) -> tuple[object, float, str | None]:
     """Appel brut : (JSON de la réponse ou None, coût USD, erreur|None)."""
-    text, cost, err, _ = _call(prompt, ai_cfg, budget_usd, label)
+    text, cost, err, _ = _call(prompt, ai_cfg, budget_usd, label, whole)
     if err:
         return None, cost, err
     return _extract_json(text or ""), cost, None
@@ -147,7 +164,7 @@ def call_tool(tools: list[str], calls: list[dict], ai_cfg: dict, budget_usd: flo
     connecteur a été ajouté ; c'est le seul outil que le bot autorise."""
     budget = _budget(budget_usd, label)
     if budget is None:
-        return ToolRun([], {}, 0.0, "plafond IA du run atteint (reporté au prochain run)")
+        return ToolRun([], {}, 0.0, CAP_REACHED)
     short = tools[0].rpartition("__")[2]
     prompt = (f"Appelle l'outil {short} ({' ou '.join(tools)}, celui qui existe) une fois par ligne ci-dessous, "
               "avec exactement ces arguments, tous les appels dans un seul message. Ne commente pas et ne résume "
@@ -162,7 +179,7 @@ def call_tool(tools: list[str], calls: list[dict], ai_cfg: dict, budget_usd: flo
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=ai_cfg["timeout_seconds"],
                              stdin=subprocess.DEVNULL).stdout
     except subprocess.TimeoutExpired as e:      # les réponses déjà reçues sont gardées
-        out, error = e.stdout or "", "IA : délai dépassé"
+        out, error = e.stdout or "", TIMED_OUT
         out = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
     except OSError as e:
         logging.warning(f"claude -p failed: {e}")

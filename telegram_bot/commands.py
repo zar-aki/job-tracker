@@ -16,9 +16,11 @@ import json
 import logging
 import os
 import re
+from datetime import date
 
 import requests
 
+from core import claude_query
 from core import company_store as store
 from pipeline import service
 from telegram_bot.notify import TELEGRAM_CHAT_ID, TELEGRAM_TOKEN, escape_md, mask, send_telegram
@@ -61,7 +63,8 @@ def cmd_add(args: str, cfg: dict, http) -> str:
         res = outcome.result
         head = f"*{escape_md(company['name'])}*"
         if not created:
-            out.append(f"ℹ️ {head} est déjà suivie.")
+            out.append(f"ℹ️ {head} est déjà suivie" + (
+                " à l'essai : elle est maintenant gardée définitivement." if outcome.kept else "."))
             continue
         if res.status == "error":
             out.append(f"⚠️ {head} ajoutée, mais la vérification a échoué : {escape_md(res.error or '')}. "
@@ -81,7 +84,7 @@ def cmd_add(args: str, cfg: dict, http) -> str:
 def cmd_remove(args: str, cfg: dict, http) -> str:
     if not args.strip():
         return "Usage : /remove <numéro|nom|url>"
-    c = store.mutate(lambda cs: store.remove_company(cs, args))
+    c = service.remove_company(args)
     return f"🗑 {escape_md(c['name'])} retirée." if c else "Entreprise introuvable (voir /list)."
 
 
@@ -97,7 +100,10 @@ def cmd_list(args: str, cfg: dict, http) -> str:
         api = service.api_label(c["ats"]["type"] if c.get("ats") else None)
         detail = f"{api}, {s['jobs_relevant']} pertinente(s)" if s["last_status"] == "ok" \
             else (s["last_error"] or "pas encore vérifiée")
-        lines.append(f"{i}. {STATUS_ICON.get(s['last_status'], '⏳')} {escape_md(c['name'])} — {escape_md(detail)}")
+        trial = " 🌱" if c["added_by"] == store.AUTO else ""
+        lines.append(f"{i}. {STATUS_ICON.get(s['last_status'], '⏳')} {escape_md(c['name'])}{trial} — {escape_md(detail)}")
+    if any(c["added_by"] == store.AUTO for c in companies):
+        lines.append("🌱 = ajoutée à l'essai par le bot")
     return "\n".join(lines + sites)
 
 
@@ -210,7 +216,11 @@ def process_updates(cfg: dict, http, timeout: int = 0) -> int:
 
 def listen(cfg: dict, http):
     logging.info("Écoute Telegram démarrée (Ctrl+C pour arrêter)")
+    day = None
     while True:
+        if day != date.today():        # le plafond de dépense IA vaut par jour d'écoute
+            day = date.today()
+            claude_query.start_run(cfg["pipeline"]["max_budget_usd_run"])
         try:
             process_updates(cfg, http, timeout=50)
         except requests.RequestException as e:

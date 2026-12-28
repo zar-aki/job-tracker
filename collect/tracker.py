@@ -22,6 +22,7 @@ class CheckResult:
     ai_locate: Optional[dict] = None   # trace de la recherche IA de l'API (à mémoriser)
     blocked: bool = False              # page carrières refusée (403…), aucune source trouvée
     upgrade: Optional[dict] = None     # trace de la recherche d'une meilleure source (à mémoriser)
+    ai_read: Optional[str] = None      # date de lecture de la page par l'IA (à mémoriser)
     upgradable: bool = False           # source absente ou médiocre : meilleure source à chercher
 
 

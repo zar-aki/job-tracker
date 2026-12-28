@@ -10,12 +10,15 @@ from collect import ai_fallback, ai_locate, ats, jobsites, quality
 from collect.ats import Http
 from collect.jobsites import SITES, SiteResult, email_alerts, indeed_connector
 from collect.tracker import CheckResult, check_company, learn_recipe
+from core import claude_query
 from core import company_store as store
+from core import leads_store as leads
 from core.models import Job
 from discovery import discover_companies
 from match import filter_jobs
 
 JOBSITES = SITES                   # sites d'emploi {clé: nom}, pour l'interface
+READ_AGAIN_DAYS = 7                # page lue par l'IA sans rien donner : lecture garantie une fois par semaine
 
 
 @dataclass
@@ -25,6 +28,8 @@ class Outcome:
     ai_used: bool = False          # repli IA : offres lues par l'IA
     ai_cost: float = 0.0
     ai_located: bool = False       # API trouvée par la recherche IA ponctuelle
+    postponed: bool = False        # lecture par l'IA reportée faute de budget
+    kept: bool = False             # /add d'une entreprise à l'essai : gardée définitivement
 
 
 def queries_for(cfg: dict) -> list[str]:
@@ -50,8 +55,16 @@ def _upgrade_due(company: dict, res: CheckResult, retry_days: int) -> bool:
         return True
 
 
+def judge(company: dict, res: CheckResult, cfg: dict) -> list[Job]:
+    """Offres du relevé qui correspondent au profil."""
+    relevant = filter_jobs(res.jobs, cfg) if res.status == "ok" else []
+    for j in relevant:
+        j.company = j.company or company["name"]
+    return relevant
+
+
 def evaluate(company: dict, cfg: dict, http: Http, allow_ai: bool = True,
-             allow_learn: bool = True) -> Outcome:
+             allow_learn: bool = True, allow_reading: bool | None = None) -> Outcome:
     """Contrôle une entreprise de bout en bout, la QUALITÉ d'abord, le COÛT ensuite :
 
     1. détection gratuite (API officielle, puis JSON du site, puis sitemap / liste HTML) ;
@@ -59,7 +72,8 @@ def evaluate(company: dict, cfg: dict, http: Http, allow_ai: bool = True,
        a. recherche IA de l'API (palier A, payée une fois, mémorisée) ;
        b. apprentissage par navigateur (palier B, gratuit mais lourd) ;
        on garde la meilleure source ;
-    3. toujours rien → repli IA (palier D, payé à chaque run) ;
+    3. toujours rien → repli IA (palier D, payé à chaque run) ; `allow_reading=False` :
+       laissé à l'appelant, qui décide de l'ordre des dépenses (run quotidien) ;
     4. filtrage local."""
     c = cfg["collect"]
     refusal = jobsite_refusal(company["url"])
@@ -68,7 +82,7 @@ def evaluate(company: dict, cfg: dict, http: Http, allow_ai: bool = True,
     learn = allow_learn and c["learning_enabled"]
     use_ai = allow_ai and c["ai_locate_enabled"]
     res = check_company(company, http, queries_for(cfg))
-    cost, located = 0.0, False
+    cost, located, searched = 0.0, False, True
     if _upgrade_due(company, res, c["ai_locate_retry_days"]):
         if not (learn or use_ai):
             res.upgradable = True        # pool parallèle : la recherche se fera en séquentiel
@@ -79,7 +93,9 @@ def evaluate(company: dict, cfg: dict, http: Http, allow_ai: bool = True,
             if use_ai and ai_locate.due(company, c["ai_locate_retry_days"]):
                 logging.info(f"{company['name']}: source absente ou médiocre, recherche IA de l'API")
                 loc = ai_locate.locate(company["name"], company["url"], cfg, http, queries_for(cfg))
-                cost, res.ai_locate = loc.cost, ai_locate.stamp(loc)
+                cost, searched = loc.cost, loc.attempted
+                if searched:                 # sinon (budget épuisé) : à refaire dès le prochain run
+                    res.ai_locate = ai_locate.stamp(loc)
                 if loc.board and not loc.jobs and not res.jobs:
                     # API trouvée mais momentanément limitée : mémorisée, relevée au prochain run
                     res.status, res.error, res.board, res.needs_ai = "error", loc.error, loc.board.to_dict(), False
@@ -96,21 +112,46 @@ def evaluate(company: dict, cfg: dict, http: Http, allow_ai: bool = True,
                     res.status, res.error, res.jobs, res.needs_ai = "ok", None, got.jobs, False
                     res.board, res.learned, best_ats, located = got.board, True, got.board["type"], False
             res.upgrade["to"] = best_ats
-    if res.needs_ai and allow_ai and c["ai_fallback_enabled"]:
-        logging.info(f"{company['name']}: aucune source, repli IA")
-        jobs, fb_cost, err = ai_fallback.query(company["name"], company["url"], cfg)
-        cost += fb_cost
-        if err and not jobs:
-            res.status, res.error = "error", err
-        else:
-            res.status, res.error, res.jobs = "ok", None, jobs
-        res.board = None   # pas d'API : on retentera la détection au prochain run
-        relevant = filter_jobs(jobs, cfg, prefiltered=True) if res.status == "ok" else []
-        return Outcome(res, relevant, ai_used=True, ai_cost=cost)
-    relevant = filter_jobs(res.jobs, cfg) if res.status == "ok" else []
-    for j in relevant:
-        j.company = j.company or company["name"]
-    return Outcome(res, relevant, ai_cost=cost, ai_located=located)
+            if not searched and not quality.satisfactory(best_ats, res.jobs):
+                res.upgrade = None
+    out = Outcome(res, judge(company, res, cfg), ai_cost=cost, ai_located=located)
+    if needs_reading(out, cfg) and (allow_ai if allow_reading is None else allow_reading):
+        return read_by_ai(company, out, cfg)
+    return out
+
+
+def needs_reading(out: Outcome, cfg: dict) -> bool:
+    """Aucun accès direct aux offres : seule l'IA peut lire la page."""
+    return out.result.needs_ai and cfg["collect"]["ai_fallback_enabled"]
+
+
+def read_by_ai(company: dict, out: Outcome, cfg: dict) -> Outcome:
+    """Repli IA : complète un contrôle resté sans source."""
+    res, name = out.result, company["name"]
+    if not claude_query.can_afford(cfg["collect"]["ai_fallback_budget_usd"]):
+        res.status, res.error, out.postponed = "error", "lecture par l'IA reportée (budget du run atteint)", True
+        return out
+    logging.info(f"{name}: aucune source, repli IA")
+    jobs, cost, err = ai_fallback.query(name, company["url"], cfg)
+    if err and not jobs:
+        res.status, res.error = "error", err
+    else:
+        res.status, res.error, res.jobs = "ok", None, jobs
+    if res.status == "ok" or cost:
+        res.ai_read = date.today().isoformat()
+    res.board = None   # pas d'API : on retentera la détection au prochain run
+    out.relevant = filter_jobs(jobs, cfg, prefiltered=True) if res.status == "ok" else []
+    out.ai_used, out.ai_cost = True, out.ai_cost + cost
+    return out
+
+
+def reading_first(company: dict, days: int) -> bool:
+    """La lecture payante de cette page passe-t-elle avant la recherche de nouvelles
+    entreprises ? Oui si elle a donné une offre pertinente depuis `days` jours, si elle
+    n'a jamais été lue, ou pas depuis une semaine. Sinon elle passe après."""
+    def recent(day: str | None, n: int) -> bool:
+        return bool(day) and date.fromisoformat(day) > date.today() - timedelta(days=n)
+    return recent(company["stats"]["last_hit_at"], days) or not recent(company.get("ai_read"), READ_AGAIN_DAYS)
 
 
 def jobsite_refusal(url: str) -> str | None:
@@ -202,17 +243,37 @@ def api_label(outcome_or_type) -> str:
     return ats.label(outcome_or_type) if outcome_or_type else "—"
 
 
+def record(company: dict, out: Outcome):
+    """Reporte le résultat d'un contrôle sur la fiche de l'entreprise."""
+    res = out.result
+    store.record_check(company, res.status, res.error, len(res.jobs), len(out.relevant), res.board,
+                       res.ai_locate, res.upgrade, res.ai_read)
+
+
+def remove_company(ref: str) -> dict | None:
+    """Retire une entreprise à la demande de l'utilisateur : elle ne sera plus reproposée."""
+    c = store.mutate(lambda cs: store.remove_company(cs, ref))
+    if c:
+        leads.remember(c["name"], c["url"], leads.REFUSED)
+    return c
+
+
 def add_company(url: str, name: str | None, cfg: dict, http: Http,
                 added_by: str = "telegram") -> tuple[dict, Outcome, bool]:
     """Crée l'entreprise, la contrôle aussitôt (aperçu) puis l'enregistre.
-    Retourne (entreprise, résultat du contrôle, créée ?) — False si déjà suivie."""
+    Retourne (entreprise, résultat du contrôle, créée ?) — False si déjà suivie
+    (à l'essai : elle est alors gardée définitivement)."""
     company = store.new_company(url, name, added_by=added_by)
     outcome = evaluate(company, cfg, http)
-    res = outcome.result
-    store.record_check(company, res.status, res.error, len(res.jobs), len(outcome.relevant), res.board,
-                       res.ai_locate, res.upgrade)
-    _, created = store.mutate(lambda cs: store.add_company_obj(cs, company))
-    return company, outcome, created
+    record(company, outcome)
+
+    def save(companies):
+        live, created = store.add_company_obj(companies, company)
+        if not created and live["added_by"] == store.AUTO:
+            live["added_by"], outcome.kept = added_by, True
+        return live, created
+    live, created = store.mutate(save)
+    return live, outcome, created
 
 
 @dataclass
@@ -227,8 +288,9 @@ class Suggestion:
 def discover(cfg: dict, http: Http) -> tuple[list[Suggestion], float, str | None]:
     """Découverte → vérification de chaque page carrières proposée (API reconnue ?).
     Rien n'est ajouté : l'utilisateur choisit. Retourne (suggestions, coût, erreur)."""
-    known = {c["name"] for c in store.load_companies(cfg)}
-    known_urls = {store.normalize_url(c["url"]) for c in store.load_companies(cfg)}
+    companies = store.load_companies(cfg)
+    known = {c["name"] for c in companies} | {l["name"] for l in leads.load() if l["status"] == leads.REFUSED}
+    known_urls = {store.normalize_url(c["url"]) for c in companies}
     found, cost, error = discover_companies(cfg, known)
     out = []
     for d in found:

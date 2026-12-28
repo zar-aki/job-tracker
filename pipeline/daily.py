@@ -1,6 +1,15 @@
 """Run quotidien (cron) : pour chaque entreprise suivie, récupère les offres
 (collect), garde les pertinentes (match) et envoie le récapitulatif (telegram_bot).
-S'y ajoutent les offres des sites d'emploi (LinkedIn, Indeed), si activés."""
+S'y ajoutent les offres des sites d'emploi (LinkedIn, Indeed), si activés.
+
+Le budget IA du run (`pipeline.max_budget_usd_run`) sert d'abord à rendre des
+entreprises gratuites, puis à en trouver de nouvelles :
+  1. lecture gratuite de toutes les entreprises ;
+  2. recherche Indeed par son connecteur, si activée (environ un centime) ;
+  3. recherche de l'API des entreprises qui n'en ont pas (payée une fois) ;
+  4. lecture par l'IA des pages restées sans API et qui donnent des offres ;
+  5. élargissement : nouvelles entreprises (pipeline/widen.py) ;
+  6. lecture par l'IA des autres pages sans API."""
 import argparse
 import logging
 import sys
@@ -10,9 +19,11 @@ import collect
 from collect.ats import Http
 from core import claude_query
 from core import company_store as store
+from core import leads_store as leads
 from core.config import load_config
 from core.seen_jobs import append_jobs, load_seen
 from pipeline import service
+from pipeline.widen import widen
 from telegram_bot import commands as telegram_bot
 from telegram_bot.notify import format_digest, send_telegram
 
@@ -73,21 +84,45 @@ def main():
         futures = {c["url"]: pool.submit(service.evaluate, c, cfg, http, False, False) for c in companies}
         for c in companies:
             outcomes[c["url"]] = futures[c["url"]].result()
-    ai_cost = 0.0
-    for c in companies:
-        res = outcomes[c["url"]].result
-        if res.needs_ai or res.weak or res.upgradable:
-            out = service.evaluate(c, cfg, http, allow_ai, True)   # chaque option IA vérifiée dans evaluate
-            ai_cost += out.ai_cost
-            outcomes[c["url"]] = out
+
+    sites = service.check_jobsites(cfg, allow_ai, only_site) if only_site or not args.only else []
+
+    # Identifier une API se paie une fois, faire lire la page par l'IA se paie chaque
+    # nuit : toutes les recherches d'API passent donc avant la première lecture.
+    # Les entreprises sans aucune source d'abord, puis celles à améliorer.
+    def result(c):
+        return outcomes[c["url"]].result
+    for c in sorted(companies, key=lambda c: (bool(result(c).jobs), c["added_by"] == store.AUTO)):
+        if result(c).needs_ai or result(c).weak or result(c).upgradable:
+            out = outcomes[c["url"]] = service.evaluate(c, cfg, http, allow_ai, True, allow_reading=False)
             if out.result.learned:
                 logging.info(f"{c['name']}: recette apprise par navigateur")
             if out.ai_located:
                 logging.info(f"{c['name']}: API trouvée par l'IA (une fois), coût ${out.ai_cost:.3f}")
-            elif out.ai_used:
-                logging.info(f"{c['name']}: repli IA, coût ${out.ai_cost:.3f}")
 
-    sites = service.check_jobsites(cfg, allow_ai, only_site) if only_site or not args.only else []
+    def read(to_read, tell_if_postponed):
+        for c in to_read:
+            out = service.read_by_ai(c, outcomes[c["url"]], cfg)
+            if out.postponed and tell_if_postponed:
+                claude_query.postpone(c["name"])
+            logging.info(f"{c['name']}: repli IA, " + (out.result.error if out.postponed else f"coût ${out.ai_cost:.3f}"))
+    to_read = [c for c in companies if allow_ai and service.needs_reading(outcomes[c["url"]], cfg)]
+    first = [c for c in to_read if args.only or service.reading_first(c, cfg["discovery"]["trial_days"])]
+    read(first, True)
+
+    added, wide_error = [], None
+    if not args.only:
+        for c in companies:            # API trouvées ce soir : évite d'ajouter deux fois le même tableau
+            c["ats"] = result(c).board or c["ats"]
+        try:                           # --dry-run n'enregistre rien : pas de recherche payante pour rien
+            w = widen(cfg, http, companies, sites, allow_paid=allow_ai and not args.dry_run, save=not args.dry_run)
+            added, wide_error = w.added, w.error
+        except Exception as e:
+            logging.exception("élargissement interrompu")
+            wide_error = str(e)
+    read([c for c in to_read if c not in first], False)     # au moins lues une fois par semaine : voir reading_first
+    outcomes.update({c["url"]: out for c, out in added})
+    companies = companies + [c for c, _ in added]
 
     seen = load_seen()
     new_jobs, problems = [], []
@@ -104,8 +139,10 @@ def main():
         logging.info(f"{c['name']}: {res.status}, {len(res.jobs)} offre(s), "
                      f"{len(out.relevant)} pertinente(s), {len(fresh)} nouvelle(s)"
                      + (f" ({res.error})" if res.error else ""))
-        if res.status != "ok":
+        if res.status != "ok" and not out.postponed:      # reportée : déjà dite avec le coût du run
             problems.append(f"{c['name']} ({res.error})")
+    if wide_error:
+        problems.append(f"Recherche de nouvelles entreprises ({wide_error})")
 
     # Sites d'emploi en dernier : à offre égale, le lien de la page carrières l'emporte.
     for s in sites:
@@ -124,20 +161,34 @@ def main():
                  + (f", reporté (plafond) : {', '.join(usage['skipped'])}" if usage["skipped"] else ""))
 
     if args.dry_run:
-        print(format_digest(new_jobs, len(companies), problems, usage, sites))
+        print(format_digest(new_jobs, len(companies), problems, usage, sites, describe(added)))
         return
 
     def apply(all_companies):  # relecture sous verrou : /add concurrents préservés
         by_url = {c["url"]: c for c in all_companies}
         for c in companies:
-            live, out = by_url.get(c["url"]), outcomes[c["url"]]
+            live = by_url.get(c["url"])
             if live:
-                r = out.result
-                store.record_check(live, r.status, r.error, len(r.jobs), len(out.relevant), r.board, r.ai_locate, r.upgrade)
-    store.mutate(apply)
-    send_telegram(format_digest(new_jobs, len(companies), problems, usage, sites))
+                service.record(live, outcomes[c["url"]])
+        if args.only or not cfg["discovery"]["auto"]:
+            return []
+        over = [c for c in all_companies if store.trial_over(c, cfg["discovery"]["trial_days"])]
+        for c in over:
+            all_companies.remove(c)
+        return over
+    expired = store.mutate(apply)
+    for c in expired:
+        logging.info(f"{c['name']}: essai terminé sans aucune offre, retirée")
+        leads.remember(c["name"], c["url"], leads.EXPIRED)
+    send_telegram(format_digest(new_jobs, len(companies), problems, usage, sites, describe(added),
+                                [c["name"] for c in expired]))
     if new_jobs:
         append_jobs(new_jobs)
+
+
+def describe(added) -> list[tuple[str, str, int]]:
+    """Entreprises ajoutées à l'essai, pour le récapitulatif : (nom, source, offres pertinentes)."""
+    return [(c["name"], service.api_label(out), len(out.relevant)) for c, out in added]
 
 
 def run():

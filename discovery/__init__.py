@@ -1,10 +1,9 @@
 """Module 1 — découverte de nouvelles entreprises.
 
-Entrée : le profil et la zone (`config.yaml`), les entreprises déjà suivies.
-Sortie : des suggestions `{"name", "careers_url"}`. Rien n'est ajouté
-automatiquement : l'orchestrateur vérifie chaque page (API reconnue ?) et
-l'utilisateur choisit dans Telegram (`/discover`, puis `/add`).
+Entrée : le profil et la zone (`config.yaml`), les entreprises déjà connues.
+Sortie : des suggestions, sans rien ajouter — c'est l'orchestrateur qui vérifie
+chaque page et décide (`pipeline/widen.py`), ou l'utilisateur dans Telegram (`/discover`).
 
-Aujourd'hui une seule source, une recherche web par IA (`ai_search`) ;
-d'autres sources (annuaires, listes sectorielles…) pourront s'ajouter ici."""
+Deux sources : un catalogue gratuit (`catalog`) et une recherche web par IA (`ai_search`)."""
 from discovery.ai_search import discover_companies  # noqa: F401
+from discovery.catalog import catalog  # noqa: F401

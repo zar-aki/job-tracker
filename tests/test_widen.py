@@ -1,0 +1,413 @@
+"""Ordre des dépenses du run et élargissement automatique (pipeline/widen.py)."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from unittest import mock
+
+import requests
+
+from collect import ats
+from collect.ai_locate import Located
+from collect.ats import Board, FetchError, Job
+from collect.tracker import CheckResult
+from core import claude_query
+from core import company_store as store
+from core import leads_store as leads
+from core.config import build
+from discovery import catalog
+from match import in_zone
+from pipeline import daily, service, widen
+from pipeline.service import Outcome, SiteOutcome
+from telegram_bot import commands
+from tests.fakes import FakeHttp
+
+
+def config(**discovery):
+    return build({
+        "profile": {"keywords": ["data engineer"]},
+        "location": {"countries": ["France"], "cities": ["Paris"], "remote_ok": True},
+        "collect": {"learning_enabled": False},
+        "discovery": discovery,
+    })
+
+
+def ago(days):
+    return (date.today() - timedelta(days=days)).isoformat()
+
+
+def greenhouse(token, *jobs):
+    """Réponses d'un tableau Greenhouse : (titre, lieu)…"""
+    api = f"https://boards-api.greenhouse.io/v1/boards/{token}"
+    return {api: {"name": token.title()},
+            f"{api}/jobs": {"jobs": [{"id": i, "title": t, "absolute_url": f"https://g/{token}/{i}", "location": {"name": loc}}
+                                     for i, (t, loc) in enumerate(jobs)]}}
+
+
+def row(name, url=None, country="FR"):
+    return {"name": name, "url": url or f"https://boards.greenhouse.io/{name.lower()}", "country": country}
+
+
+GOOD = ("Data Engineer", "Paris, France")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = tmp.name
+        self.catalog = []
+        for p in (mock.patch.multiple(store, DATA_DIR=d, JSON_PATH=os.path.join(d, "c.json"),
+                                      LOCK_PATH=os.path.join(d, ".lock")),
+                  mock.patch("core.seen_jobs.CSV_PATH", os.path.join(d, "seen.csv")),
+                  mock.patch("pipeline.widen.catalog", side_effect=lambda countries: self.catalog)):
+            p.start()
+            self.addCleanup(p.stop)
+        # aucune IA par défaut : tout appel inattendu échoue
+        self.locate = self.patch("collect.ai_locate.locate", side_effect=AssertionError("recherche payante"))
+        self.search = self.patch("pipeline.widen.discover_companies", return_value=([], 0.0, None))
+        claude_query.start_run(2.0)
+        self.addCleanup(claude_query.start_run, None)
+
+    def patch(self, target, **kw):
+        p = mock.patch(target, **kw)
+        self.addCleanup(p.stop)
+        return p.start()
+
+    def statuses(self):
+        return {l["name"]: l["status"] for l in leads.load()}
+
+    def names(self):
+        return [c["name"] for c in store.load_companies({})]
+
+
+def spend(cost, result):
+    """Faux appel payant : débite le budget du run."""
+    def call(*a, **k):
+        claude_query._run["spent"] += cost
+        return result(*a, **k) if callable(result) else result
+    return call
+
+
+def located(token):
+    def call(name, url, cfg, http, queries=None):
+        return Located(Board("greenhouse", {"token": token}), [Job(*GOOD[:1], f"https://g/{token}/1", location=GOOD[1])],
+                       0.1, None, [], f"https://boards.greenhouse.io/{token}")
+    return call
+
+
+class Free(Base):
+    def test_only_free_and_matching_companies_enter(self):
+        self.catalog = [row("Acme"), row("Vide"), row("Loin"), row("Flou"), row("Cloud"), row("Panne")]
+        cloud = greenhouse("cloud", ("HR Business Partner", "Paris"))
+        cloud["https://boards-api.greenhouse.io/v1/boards/cloud/jobs"]["jobs"][0]["content"] = "You will hire our data engineer team"
+        http = FakeHttp(json={**greenhouse("acme", GOOD), **cloud, **greenhouse("vide", ("Cook", "Paris")),
+                              **greenhouse("loin", ("Data Engineer", "Remote - US")),     # télétravail, mais pas ici
+                              **greenhouse("flou", ("Data Engineer", "")),
+                              "https://boards-api.greenhouse.io/v1/boards/panne/jobs": FetchError("HTTP 503", True)})
+        w = widen.widen(config(), http, [], allow_paid=False)
+        self.assertEqual([c["name"] for c, _ in w.added], ["Acme"])
+        [c] = store.load_companies({})
+        self.assertEqual((c["name"], c["added_by"], c["ats"]["type"], c["stats"]["last_hit_at"]),
+                         ("Acme", "auto", "greenhouse", date.today().isoformat()))
+        self.assertEqual(self.statuses(), {"Vide": "nothing", "Loin": "nothing", "Flou": "nothing", "Cloud": "nothing", "Panne": "error"})
+
+    def test_tried_once_then_left_alone(self):
+        self.catalog = [row("Vide")]
+        http = FakeHttp(json=greenhouse("vide", ("Cook", "Paris")))
+        self.assertEqual(widen.widen(config(), http, []).tried, 1)
+        self.assertEqual(widen.widen(config(), http, []).tried, 0)
+        self.assertEqual(leads.closed(leads.load(), 90, date.today() + timedelta(days=91)), [])
+
+    def test_followed_refused_and_duplicates_skipped(self):
+        followed = store.new_company("https://acme.com/jobs", "Acme Inc")
+        followed["ats"] = {"type": "greenhouse", "params": {"token": "groupe"}}
+        leads.remember("Refusee", None, leads.REFUSED)
+        self.catalog = [row("Acme"), row("Refusee"), row("Filiale", "https://boards.greenhouse.io/groupe")]
+        w = widen.widen(config(), FakeHttp(json=greenhouse("groupe", GOOD)), [followed])
+        self.assertEqual((w.tried, w.added), (1, []))        # Filiale : même tableau d'offres qu'Acme
+
+    def test_quota_keeps_the_rest_for_tomorrow(self):
+        self.catalog = [row("Aaaa"), row("Bbbb")]
+        http = FakeHttp(json={**greenhouse("aaaa", GOOD), **greenhouse("bbbb", GOOD, GOOD)})
+        w = widen.widen(config(max_added_per_run=1), http, [])
+        self.assertEqual([c["name"] for c, _ in w.added], ["Bbbb"])      # le plus d'offres d'abord
+        self.assertEqual(self.statuses(), {"Aaaa": "pending"})
+        self.search.assert_not_called()                                  # quota atteint : rien à payer
+        w = widen.widen(config(), http, store.load_companies({}))
+        self.assertEqual([c["name"] for c, _ in w.added], ["Aaaa"])
+
+    def test_jobsite_employers_found_by_name(self):
+        site = SiteOutcome("linkedin", "LinkedIn", relevant=[
+            Job("Data Engineer", "u", company="Acme", location="Paris"),
+            Job("Data Engineer", "v", company="Entreprise confidentielle", location="Paris")])
+        w = widen.widen(config(), FakeHttp(json=greenhouse("acme", GOOD)), [], [site], allow_paid=False)
+        self.assertEqual([(c["name"], c["url"]) for c, _ in w.added], [("Acme", "https://boards.greenhouse.io/acme")])
+        self.assertEqual(w.tried, 1)
+
+    def test_dry_run_and_disabled(self):
+        self.catalog = [row("Acme"), row("Vide")]
+        http = FakeHttp(json={**greenhouse("acme", GOOD), **greenhouse("vide", ("Cook", "Paris"))})
+        self.assertEqual(len(widen.widen(config(), http, [], save=False).added), 1)
+        self.assertEqual((self.names(), self.statuses()), ([], {}))
+        self.assertEqual(widen.widen(config(auto=False), http, []).tried, 0)
+
+    def test_a_crashing_lead_does_not_stop_the_others(self):
+        self.catalog = [row("Bug"), row("Acme")]
+        real = service.evaluate
+
+        def evaluate(c, *a, **k):
+            if c["name"] == "Bug":
+                raise KeyError("x")
+            return real(c, *a, **k)
+        with mock.patch("pipeline.service.evaluate", side_effect=evaluate):
+            w = widen.widen(config(), FakeHttp(json=greenhouse("acme", GOOD)), [])
+        self.assertEqual(([c["name"] for c, _ in w.added], self.statuses()), (["Acme"], {"Bug": "error"}))
+
+
+class Paid(Base):
+    SITE = SiteOutcome("indeed", "Indeed", relevant=[Job("Data Engineer", "u", company="Zeta", location="Paris")])
+
+    def test_unknown_api_is_searched_then_company_enters(self):
+        self.locate.side_effect = spend(0.1, located("zeta-board"))
+        w = widen.widen(config(), FakeHttp(), [], [self.SITE])
+        [(c, out)] = w.added
+        self.assertEqual((c["url"], c["ai_locate"]["found"], out.ai_located),
+                         ("https://boards.greenhouse.io/zeta-board", True, True))
+
+    def test_not_found_is_paid_only_once(self):
+        self.locate.side_effect = spend(0.1, Located(cost=0.1, error="introuvable"))
+        widen.widen(config(), FakeHttp(), [], [self.SITE])
+        self.assertEqual(self.statuses(), {"Zeta": "no_api"})
+        widen.widen(config(), FakeHttp(), [], [self.SITE])
+        self.assertEqual(self.locate.call_count, 1)
+
+    def test_search_size_follows_what_is_left(self):
+        def asked(cap):
+            claude_query.start_run(cap)
+            self.search.reset_mock()
+            widen.widen(config(), FakeHttp(), [])
+            return self.search.call_args[0][2] if self.search.called else 0
+        self.assertEqual([asked(cap) for cap in (None, 2.0, 1.0, 0.5, 0.40, 0.1)], [12, 11, 4, 1, 0, 0])
+
+    def test_suggestions_beyond_budget_wait_for_tomorrow(self):
+        found = [{"name": n, "careers_url": u, "reason": None} for n, u in
+                 (("Uno", "https://uno.com/jobs"), ("Dos", "https://www.linkedin.com/company/dos"), ("Tres", None))]
+        self.search.side_effect = spend(0.3, (found, 0.3, None))
+        self.locate.side_effect = spend(0.15, Located(cost=0.15, error="introuvable"))
+        claude_query.start_run(0.60)
+        widen.widen(config(), FakeHttp(text={"https://uno.com/jobs": "<html/>"}), [])
+        self.assertEqual(self.statuses(), {"Uno": "no_api", "Dos": "no_api", "Tres": "pending"})
+        self.assertIsNone(self.locate.call_args_list[1][0][1])        # adresse LinkedIn jamais utilisée
+        self.search.side_effect = None
+        claude_query.start_run(2.0)
+        widen.widen(config(), FakeHttp(), [])
+        self.assertEqual(self.locate.call_count, 3)                   # reprise sans repayer la recherche web
+        self.assertEqual(self.statuses()["Tres"], "no_api")
+
+    def test_without_ai_leads_are_kept_for_later(self):
+        widen.widen(config(), FakeHttp(), [], [self.SITE], allow_paid=False)
+        self.assertEqual(self.statuses(), {"Zeta": "pending"})        # --no-ai : pas cherchée, donc pas écartée
+
+    def test_unavailable_ai_stops_paid_part(self):
+        self.locate.side_effect = lambda *a, **k: Located(error="IA : limite atteinte", attempted=False)
+        site = SiteOutcome("indeed", "Indeed", relevant=[Job("Data Engineer", "u", company=n) for n in ("Zeta", "Yota")])
+        w = widen.widen(config(), FakeHttp(), [], [site])
+        self.assertEqual((self.locate.call_count, w.error), (1, "IA : limite atteinte"))
+        self.assertEqual(self.statuses(), {"Zeta": "pending", "Yota": "pending"})
+        self.search.assert_not_called()
+
+
+class LocateBudget(unittest.TestCase):
+    """Un essai qui n'a pas eu lieu ne compte pas pour les 30 jours d'attente."""
+    def setUp(self):
+        self.addCleanup(claude_query.start_run, None)
+        self.cfg = config()
+        self.cfg["collect"]["ai_fallback_enabled"] = False
+        self.company = store.new_company("https://x.com/c", "Acme")
+        self.http = FakeHttp(text={"https://x.com/c": "<html/>"})
+
+    def test_postponed_when_budget_is_short(self):
+        claude_query.start_run(1.0)
+        claude_query._run["spent"] = 0.95
+        with mock.patch("subprocess.run") as run:
+            out = service.evaluate(self.company, self.cfg, self.http)
+        run.assert_not_called()
+        self.assertEqual((out.result.ai_locate, out.result.upgrade), (None, None))
+        self.assertEqual(claude_query.run_usage()["skipped"], ["Acme"])
+
+    def test_subscription_exhausted_is_retried_but_paid_failure_is_not(self):
+        claude_query.start_run(1.0)
+        for cost, attempted in ((0.0, False), (0.12, True)):
+            reply = mock.Mock(stdout=json.dumps({"total_cost_usd": cost, "is_error": True, "result": "limit"}))
+            with mock.patch("subprocess.run", return_value=reply):
+                out = service.evaluate(self.company, self.cfg, self.http)
+            self.assertEqual(bool(out.result.ai_locate), attempted)
+
+
+class Rules(Base):
+    def test_trial_ends_only_without_any_offer(self):
+        def company(added_by, added, hit=None, status="ok"):
+            c = store.new_company("https://x.com", "X", added_by)
+            c["added_at"] = ago(added)
+            c["stats"].update(last_hit_at=hit and ago(hit), last_status=status)
+            return store.trial_over(c, 30)
+        self.assertTrue(company("auto", 31))
+        self.assertTrue(company("auto", 90, hit=31))
+        self.assertFalse(company("auto", 10))
+        self.assertFalse(company("auto", 90, hit=5))             # donne des offres, lue par API ou par l'IA
+        self.assertFalse(company("auto", 90, status="error"))    # panne : ne prouve rien
+        self.assertFalse(company("telegram", 400))               # ajoutée par l'utilisateur : jamais
+
+    def test_ai_read_offers_count_as_offers(self):
+        c = store.new_company("https://x.com/c", "Acme", store.AUTO)
+        c["added_at"] = ago(60)
+        out = Outcome(CheckResult(status="unsupported", needs_ai=True))
+        with mock.patch("collect.ai_fallback.query", return_value=([Job("Data Engineer", "u", score=0.9)], 0.05, None)):
+            service.record(c, service.read_by_ai(c, out, config()))
+        self.assertIsNone(c["ats"])                              # toujours pas d'accès gratuit…
+        self.assertFalse(store.trial_over(c, 30))                # … mais gardée
+        self.assertTrue(service.reading_first(c, 30))            # et lue avant l'élargissement
+
+    def test_reading_order(self):
+        def first(hit=None, read=None):
+            c = store.new_company("https://x.com", "X")
+            c["stats"]["last_hit_at"], c["ai_read"] = hit and ago(hit), read and ago(read)
+            return service.reading_first(c, 30)
+        self.assertTrue(first())                                 # jamais lue
+        self.assertTrue(first(hit=10, read=1))                   # utile
+        self.assertTrue(first(read=8))                           # une lecture par semaine garantie
+        self.assertFalse(first(hit=40, read=2))
+
+    def test_zone(self):
+        loc = {"countries": ["États-Unis"], "cities": ["Boston"]}
+        for place, ok in (("Boston, MA", True), ("Remote - US", True), ("Remote, United States", True),
+                          ("Remote", False), ("", False), ("Remote - Australia", False)):
+            self.assertEqual(in_zone(Job("t", "u", location=place), loc), ok, place)
+        self.assertFalse(in_zone(Job("t", "u", location="San Francisco, CA"), {"countries": ["Canada"]}))
+
+    def test_public_url_is_recognised(self):
+        params = {"token": "acme", "tld": "de", "tenant": "acme", "wd": "wd3", "site": "Jobs", "hosts": "acme.eightfold.ai"}
+        from collect.ats import registry
+        self.assertEqual(set(registry.PROBE) - {"lever_eu"} | {"workday", "eightfold"}, set(registry._PUBLIC))
+        for name in registry._PUBLIC:
+            self.assertEqual(ats.from_url(ats.public_url(Board(name, params))).ats, name)
+        self.assertEqual(ats.from_url(ats.public_url(Board("lever", {"token": "a", "eu": True}))).params,
+                         {"token": "a", "eu": True})
+
+    def test_real_catalog(self):
+        rows = catalog(["Canada"])
+        self.assertGreater(len(rows), 200)
+        self.assertEqual((rows[0]["country"], rows[-1]["country"] != "CA"), ("CA", True))
+
+    def test_remove_is_remembered_and_add_keeps_for_good(self):
+        http = FakeHttp(json=greenhouse("acme", GOOD))
+        self.catalog = [row("Acme")]
+        widen.widen(config(), http, [])
+        self.assertIn("🌱", commands.handle_message("/list", config(), http))
+        self.assertIn("gardée définitivement", commands.handle_message("/add https://boards.greenhouse.io/acme", config(), http))
+        self.assertEqual(store.load_companies({})[0]["added_by"], "telegram")
+        self.assertNotIn("🌱", commands.handle_message("/list", config(), http))
+        self.assertIn("retirée", commands.handle_message("/remove Acme", config(), http))
+        self.assertEqual(self.statuses(), {"Acme": "refused"})
+        self.assertEqual(widen.widen(config(), http, []).tried, 0)
+        with mock.patch("pipeline.service.discover_companies", return_value=([], 0, None)) as ask:
+            commands.handle_message("/discover", config(), http)
+        self.assertIn("Acme", ask.call_args[0][1])               # /discover ne la repropose pas non plus
+
+    def test_listen_resets_budget_each_day(self):
+        days = iter([date(2026, 1, 1), date(2026, 1, 1), date(2026, 1, 1), date(2026, 1, 2), date(2026, 1, 2)])
+        spent = []
+
+        def updates(*a, **k):
+            spent.append(claude_query.run_usage()["spent"])
+            claude_query._run["spent"] += 1.0
+            if len(spent) == 3:
+                raise KeyboardInterrupt
+        with mock.patch.object(commands, "process_updates", side_effect=updates), \
+                mock.patch.object(commands, "date", mock.Mock(today=lambda: next(days))):
+            with self.assertRaises(KeyboardInterrupt):
+                commands.listen(config(), None)
+        self.assertEqual(spent, [0.0, 1.0, 0.0])
+
+
+class NightlyRun(Base):
+    """Le run complet : ordre des dépenses et message envoyé."""
+    def run_daily(self, cfg, http, *args):
+        self.sent = []
+        with mock.patch.object(sys, "argv", ["bot", *args]), mock.patch.object(daily, "load_config", return_value=cfg), \
+                mock.patch.object(daily, "Http", return_value=http), mock.patch.object(commands, "process_updates"), \
+                mock.patch.object(daily, "send_telegram", side_effect=self.sent.append), \
+                mock.patch("collect.configure"):
+            daily.main()
+        return self.sent[0] if self.sent else ""
+
+    def follow(self, name, added_by="telegram", hit=None, read=None, locate=None, added=0):
+        c = store.new_company(f"https://{name.lower()}.com/c", name, added_by)
+        c["added_at"], c["stats"]["last_hit_at"] = ago(added), hit and ago(hit)
+        if read:
+            c["ai_read"] = ago(read)
+        if locate:
+            c["ai_locate"] = {"date": ago(locate), "found": False}
+        store.mutate(lambda cs: cs.append(c))
+
+    def test_order_of_spending(self):
+        log = []
+        self.follow("Quiet", read=2, locate=3)
+        self.follow("Useful", hit=1, read=1, locate=3)
+        self.follow("Fresh")
+        pages = {f"https://{n}.com/c": "<html/>" for n in ("quiet", "useful", "fresh")}
+        self.locate.side_effect = spend(0.1, lambda n, *a, **k: log.append(f"API {n}") or Located(cost=0.1, error="introuvable"))
+        self.search.side_effect = spend(0.3, lambda *a: log.append("élargir") or ([], 0.3, None))
+        with mock.patch("collect.ai_fallback.query",
+                        side_effect=spend(0.2, lambda n, *a: log.append(f"lire {n}") or ([], 0.2, None))):
+            self.run_daily(config(), FakeHttp(text=pages))
+        self.assertEqual(log, ["API Fresh", "lire Useful", "lire Fresh", "élargir", "lire Quiet"])
+
+    def test_useful_company_read_before_widening_when_budget_is_short(self):
+        self.follow("Quiet", read=2, locate=3)
+        self.follow("Useful", hit=1, read=1, locate=3)
+        cfg = config()
+        cfg["pipeline"]["max_budget_usd_run"] = 0.4
+        with mock.patch("collect.ai_fallback.query", side_effect=spend(0.25, lambda *a: (
+                [Job("Data Engineer", "https://useful/1", location="Paris", score=0.9)], 0.25, None))) as read:
+            msg = self.run_daily(cfg, FakeHttp(text={"https://quiet.com/c": "<html/>", "https://useful.com/c": "<html/>"}))
+        self.assertEqual([c[0][0] for c in read.call_args_list], ["Useful"])
+        self.search.assert_not_called()
+        self.assertIn("useful/1", msg)
+        self.assertNotIn("Quiet", msg)                           # attente normale : pas d'alerte
+        self.assertEqual(sorted(self.names()), ["Quiet", "Useful"])
+
+    def test_digest_announces_added_and_expired(self):
+        self.catalog = [row("Acme")]
+        self.follow("Muette", added_by="auto", added=31)
+        self.follow("Mienne", added=400)
+        http = FakeHttp(json=greenhouse("acme", GOOD), text={})
+        cfg = config()
+        cfg["collect"]["ai_fallback_enabled"] = cfg["collect"]["ai_locate_enabled"] = False
+        pages = {"https://muette.com/c": "<html/>", "https://mienne.com/c": "<html/>"}
+        http.text = pages
+        msg = self.run_daily(cfg, http)
+        self.assertIn("• Acme — API Greenhouse, 1 offre(s) pertinente(s)", msg)
+        self.assertIn("https://g/acme/0", msg)                   # ses offres arrivent dès ce soir
+        self.assertIn("pendant l'essai : Muette", msg)
+        self.assertEqual(self.names(), ["Mienne", "Acme"])
+        self.assertEqual(self.statuses()["Muette"], "expired")
+
+    def test_single_company_run_does_not_widen(self):
+        self.catalog = [row("Acme")]
+        self.follow("Mienne")
+        cfg = config()
+        cfg["collect"]["ai_fallback_enabled"] = cfg["collect"]["ai_locate_enabled"] = False
+        self.run_daily(cfg, FakeHttp(json=greenhouse("acme", GOOD), text={"https://mienne.com/c": "<html/>"}), "--only", "Mienne")
+        self.assertEqual(self.names(), ["Mienne"])
+
+    def test_widening_failure_still_sends_digest(self):
+        with mock.patch.object(daily, "widen", side_effect=requests.RequestException("boom")), self.assertLogs(level="ERROR"):
+            self.assertIn("boom", self.run_daily(config(), FakeHttp()))
+
+
+if __name__ == "__main__":
+    unittest.main()
