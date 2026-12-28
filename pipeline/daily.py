@@ -18,7 +18,7 @@ from core import claude_query
 from core import company_store as store
 from core import leads_store as leads
 from core.config import load_config
-from core.seen_jobs import load_seen, save_seen
+from core.seen_jobs import load_seen
 from pipeline import service
 from pipeline.widen import widen
 from telegram_bot import commands as telegram_bot
@@ -129,7 +129,7 @@ def main():
     outcomes.update({c["url"]: out for c, out in added})
     companies = companies + [c for c, _ in added]
 
-    seen = load_seen()
+    seen = load_seen(p["repost_days"])
     mine, from_sites, from_auto, problems = [], [], [], []
     unreadable = waiting = 0
     for c in companies:
@@ -145,6 +145,7 @@ def main():
             if not seen.known(j, online):
                 seen.add(j)
                 fresh.append(j)
+        seen.track(c["name"], online, res.complete)
         auto = c["added_by"] == store.AUTO
         out.n_new = len(fresh)
         fresh.sort(key=lambda j: -j.score)
@@ -211,8 +212,7 @@ def main():
         unsent = {url for url, out in outcomes.items() if out.ai_used and out.n_new}
         store.mutate(lambda cs: [c.pop("ai_read", None) for c in cs if c["url"] in unsent])
         raise
-    if new_jobs or seen.moved:
-        save_seen(new_jobs, seen.moved)
+    seen.save()
 
 
 def run():

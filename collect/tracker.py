@@ -8,6 +8,7 @@ from typing import Optional
 
 from collect import ats
 from collect.ats import Board, FetchError, Http, Job
+from collect.quality import tier
 
 
 @dataclass
@@ -24,6 +25,14 @@ class CheckResult:
     upgrade: Optional[dict] = None     # trace de la recherche d'une meilleure source (à mémoriser)
     ai_read: Optional[str] = None      # date de lecture de la page par l'IA (à mémoriser)
     upgradable: bool = False           # source absente ou médiocre : meilleure source à chercher
+
+    @property
+    def complete(self) -> bool:
+        """Toutes les offres en ligne sont-elles là ? Sinon (panne, premières pages
+        seulement, page lue par l'IA), une offre absente n'a pas forcément été retirée."""
+        source = self.board["type"] if self.board else None
+        return (self.status == "ok" and (tier(source) == "A" or source == "sitemap")
+                and (bool(self.jobs) or source not in WEAK))
 
 
 WEAK = {"successfactors", "jsonld", "embedded", "sitemap"}

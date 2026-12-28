@@ -108,6 +108,10 @@ DEFAULTS: dict = {
     # Orchestration et notification
     "pipeline": {
         "max_workers": 8,              # entreprises contrôlées en parallèle
+        # Offre retirée du site de l'entreprise depuis ce nombre de jours, puis publiée à
+        # l'identique (titre, lieu) avec un autre lien : nouveau poste, envoyé.
+        # Moins longtemps : même offre dont le lien a changé. null = jamais renvoyée.
+        "repost_days": 7,
         # Budgets IA de chaque nuit, séparés : ce qui reste de l'un ne passe pas à l'autre.
         # Une fois atteint, les appels restants sont reportés au lendemain (protège aussi
         # d'un futur modèle plus cher). 0 = aucune dépense, null = pas de limite.

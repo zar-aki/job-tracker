@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from unittest import mock
 
 from collect import ai_locate
+from collect.ats import FetchError
 from core import claude_query, company_store as store, leads_store as leads
 from core.config import build
 from core.models import Job
@@ -187,6 +188,50 @@ class Resume(unittest.TestCase):
             self.run_nights(2)
         self.assertEqual([i for i, m in enumerate(self.sent) if "[Data Engineer" in m], [0, 22])   # l'offre, puis un vrai second poste
         self.assertEqual(read, [0, 1, 2, 3, 4, 5, 6, 9, 12, 19])     # un simple changement de lien ne relance pas les lectures
+
+    def test_position_reopened_after_an_absence_is_sent(self):
+        self.follow("Uno")
+        board = "https://boards-api.greenhouse.io/v1/boards/uno/jobs"
+        job = lambda n: {"title": "Data Engineer", "location": {"name": "Paris"}, "absolute_url": f"https://g/{n}"}
+        other = {**job(0), "title": "Cook"}
+        api = {board: {"jobs": [other]}}
+        self.http = FakeHttp(json=api, text={"https://uno.com/jobs": '<a href="https://boards.greenhouse.io/uno">x</a>'})
+
+        def nights(n, *jobs):
+            api[board] = {"jobs": [other, *jobs]} if jobs != ("panne",) else FetchError("HTTP 503", True)
+            self.run_nights(n)
+        nights(70, job(1))                                       # nuits 0 à 69
+        nights(5, job(2))                                        # lien changé après 70 jours en ligne : même offre
+        nights(6)                                                # retirée 6 jours…
+        nights(3, job(3))                                        # … et remise en ligne : même offre
+        nights(10, "panne")                                      # site en panne : ne compte pas comme un retrait
+        nights(3, job(4))
+        nights(7)                                                # retirée 7 jours (nuits 97 à 103)
+        nights(3, job(5))                                        # nouveau poste
+        self.assertEqual([i for i, m in enumerate(self.sent) if "[Data Engineer" in m], [0, 104])
+
+    def test_offer_missing_from_a_partial_list_is_not_a_withdrawal(self):
+        """Offre sortie des premières pages d'une liste HTML, puis API trouvée, avec d'autres liens."""
+        self.follow("Uno")
+        self.cfg["collect"]["ai_locate_enabled"] = False
+        url, others = "https://uno.com/jobs", ["Sales Manager", "Account Executive", "Legal Counsel", "Office Manager",
+                                               "Sales Engineer", "Finance Analyst"]
+
+        def page(*titles):
+            return "".join(f'<a href="/jobs/{t.lower().replace(" ", "-")}-{len(t)}1234">{t}</a>' for t in titles)
+        text = {url: page("Data Engineer", *others)}
+        self.http = FakeHttp(text=text)
+        self.run_nights(1)
+        text[url] = page(*others)
+        self.run_nights(20)
+        self.assertEqual(store.load_companies({})[0]["ats"]["type"], "htmllist")
+        job = {"title": "Data Engineer", "location": {"name": "Paris"}, "absolute_url": "https://g/1"}
+        self.http = FakeHttp(json={"https://boards-api.greenhouse.io/v1/boards/uno/jobs": {"jobs": [job]}},
+                             text={url: '<a href="https://boards.greenhouse.io/uno">x</a>'})
+        store.mutate(lambda cs: cs[0].update(ats=None))
+        self.run_nights(2)
+        self.assertEqual(store.load_companies({})[0]["ats"]["type"], "greenhouse")
+        self.assertEqual([i for i, m in enumerate(self.sent) if "[Data Engineer" in m], [0])
 
     def test_search_tries_are_configurable(self):
         for retries, days, expected in ((1, 30, [0, 30]), (0, 30, [0]), (2, 10, [0, 10, 20]), (None, 25, [0, 25, 50, 75])):

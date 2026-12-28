@@ -424,13 +424,36 @@ class Dedupe(unittest.TestCase):
     def test_one_vanished_link_accounts_for_one_new_link(self):
         seen, online = self.seen(), {"https://acme.com/2", "https://acme.com/3"}
         self.assertEqual([seen.known(self.career(n), online) for n in (2, 3)], [True, False])
-        self.assertEqual(seen.moved, {"https://acme.com/1": "https://acme.com/2"})
+        self.assertEqual([r["url"] for r in seen.rows], ["https://acme.com/2"])
 
     def test_seen_on_a_jobsite_first(self):
         row = self.row(source="LinkedIn", url="https://linkedin.com/9")
         seen, online = self.seen(row), {"https://acme.com/1", "https://acme.com/2"}
         self.assertEqual([seen.known(self.career(n), online) for n in (1, 2)], [True, False])      # deux postes, un seul déjà vu
         self.assertTrue(seen.known(Job("Data Engineer", "https://linkedin.com/9b", "Acme", "Paris")))
+
+    def test_identical_offer_after_an_absence_is_a_new_position(self):
+        def known(gone, days=7, **kw):
+            seen = SeenJobs([self.row(last_online="2026-12-10", gone_since=gone, **kw)], self.TODAY, days)
+            return seen.known(self.career(2), {"https://acme.com/2"})
+        self.assertTrue(known(""))                               # en ligne à la lecture précédente : lien changé
+        self.assertTrue(known("2026-12-21"))                     # 6 jours
+        self.assertFalse(known("2026-12-20"))                    # 7 jours
+        self.assertTrue(known("2026-12-20", days=10))
+        self.assertTrue(known("2026-12-11", days=None))
+        self.assertTrue(known("", date_found="2026-03-01"))      # en ligne depuis des mois : lien changé
+        seen = SeenJobs([self.row(last_online="2026-12-10", gone_since="2026-12-11")], self.TODAY)
+        self.assertTrue(seen.known(Job("Data Engineer", "https://linkedin.com/9", "Acme", "Paris")))     # alerte en retard
+
+    def test_track(self):
+        seen = self.seen(self.row(), self.row(url="https://acme.com/2", gone_since="2026-12-20"),
+                         self.row(url="https://acme.com/3"), self.row(url="https://globex.com/1", source="Globex", company="Globex"),
+                         self.row(url="https://linkedin.com/1", source="LinkedIn"), self.row(url="https://acme.com/4", gone_since="2026-12-01"))
+        seen.track("Acme", {"https://acme.com/1"}, False)        # liste partielle : aucun retrait prouvé
+        self.assertEqual([r.get("gone_since", "") for r in seen.rows], ["", "2026-12-20", "", "", "", "2026-12-01"])
+        seen.track("Acme", {"https://acme.com/1", "https://acme.com/2"}, True)
+        self.assertEqual([(r.get("last_online", ""), r.get("gone_since", "")) for r in seen.rows],
+                         [("2026-12-27", ""), ("2026-12-27", ""), ("", "2026-12-27"), ("", ""), ("", ""), ("", "2026-12-01")])
 
     def test_subsidiary_named_by_only_one_reading(self):
         old = self.row(source="Kering", company="Kering")
@@ -445,7 +468,8 @@ class Dedupe(unittest.TestCase):
                         f"{date.today()},Acme,Data Engineer,Acme,\"Paris, France\",https://acme.com/1,postulé\n")
             seen = seen_jobs.load_seen()
             self.assertTrue(seen.known(self.career(2), {"https://acme.com/2"}))
-            seen_jobs.save_seen([self.career(5, title="Data Analyst")], seen.moved)
+            seen.add(self.career(5, title="Data Analyst"))
+            seen.save()
             with open(seen_jobs.CSV_PATH, newline="") as f:
                 rows = list(csv.DictReader(f))
             self.assertEqual([(r["url"], r["note"]) for r in rows], [("https://acme.com/2", "postulé"), ("https://acme.com/5", "")])
@@ -453,7 +477,8 @@ class Dedupe(unittest.TestCase):
             self.assertFalse(seen.known(self.career(3), {"https://acme.com/2", "https://acme.com/3"}))
 
     def test_republished_after_a_while(self):
-        old = self.seen(self.row(date_found="2026-09-01"))
+        self.assertTrue(self.seen(self.row(date_found="2026-10-28")).known(self.career(2), {"https://acme.com/2"}))
+        old = self.seen(self.row(date_found="2026-09-01"))       # jamais revue depuis plus de 60 jours
         self.assertFalse(old.known(Job("Data Engineer", "u", "Acme", "Paris")))
         self.assertFalse(old.known(self.career(2), {"https://acme.com/2"}))
         self.assertTrue(old.known(Job("x", "https://acme.com/1")))                             # même adresse : toujours

@@ -59,7 +59,8 @@ collect:                         # 2. récupérer les offres
   ai_locate_budget_usd: 0.15
   ai_locate_retry_days: 30       # rien trouvé : délai avant un nouvel essai payant
   ai_locate_retries: 1           # nombre de nouveaux essais, puis abandon (0 = aucun, null = sans fin)
-  # Repli IA (claude -p) pour les pages dont aucune API n'est reconnue, À CHAQUE RUN.
+  # Lecture par l'IA (claude -p) des pages dont aucune API n'est reconnue : de chaque nuit à
+  # une fois par semaine, selon les nouvelles offres de l'entreprise.
   # false = ces pages sont simplement signalées « non supportées ».
   ai_fallback_enabled: true
   ai_fallback_budget_usd: 0.25
@@ -101,9 +102,13 @@ match:                           # 3. adéquation avec le profil
 
 pipeline:                        # orchestration et notification Telegram
   max_workers: 8                 # entreprises contrôlées en parallèle
+  # Offre retirée du site de l'entreprise depuis ce nombre de jours, puis publiée à
+  # l'identique (titre, lieu) avec un autre lien : nouveau poste, envoyé.
+  # Moins longtemps : même offre dont le lien a changé, pas renvoyée. null = jamais renvoyée.
+  repost_days: 7
   # Budgets IA de chaque nuit, séparés : ce qui reste de l'un ne passe pas à l'autre.
   # Une fois atteint, les appels restants sont reportés à la nuit suivante.
-  # 0 = aucune dépense, null = pas de limite. Détail : README, « Budgets et élargissement ».
+  # 0 = aucune dépense, null = pas de limite. Détail : README, « Budgets ».
   budget_collect_usd: 2.00       # entreprises suivies : trouver leur accès gratuit, lire leurs offres
   budget_discovery_usd: 2.00     # nouvelles entreprises : les trouver, puis chercher leur accès
 
