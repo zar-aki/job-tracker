@@ -62,7 +62,7 @@ alors que trouver son API ne se paie qu'une fois. Le budget du run
 1. recherche Indeed par son connecteur, si elle est activée (environ un centime) ;
 2. **recherche de l'API** des entreprises qui n'en ont pas (0,15 $ au plus par essai) ;
 3. lecture par l'IA des pages restées sans API et **utiles** : une offre pertinente depuis
-   30 jours, jamais lues, ou pas lues depuis une semaine ;
+   30 jours, jamais lues, ou pas lues depuis une semaine (les tiennes avant celles du bot) ;
 4. **nouvelles entreprises**, avec ce qui reste ;
 5. lecture par l'IA des autres pages sans API.
 
@@ -73,13 +73,16 @@ s'arrête à 5 ajouts par nuit :
   (si ces sites sont activés), puis catalogue de 268 entreprises déjà lues sans IA par le banc d'essai ;
 - recherche IA de l'API des pistes sérieuses qui n'en ont pas de reconnue ;
 - recherche web de nouveaux employeurs, qui demande autant de noms que le reste du budget
-  permet d'en identifier (11 avec 2 $, aucun sous 0,45 $).
+  permet d'en identifier (11 avec 2 $, aucun sous 0,45 $) ;
+- pages restées sans API : lues une fois par l'IA (0,25 $ au plus).
 
-Une entreprise n'est ajoutée que si ses offres se lisent **sans IA** et qu'au moins une correspond
-par son **titre** et son **lieu**. Le récapitulatif l'annonce (🌱) ; `/remove` la retire
+Une entreprise n'est ajoutée que si au moins une de ses offres correspond par son **titre** et son
+**lieu**. Un accès gratuit n'est **pas** exigé : si seule l'IA peut la lire et y trouve une offre, elle
+entre aussi, elle est relue chaque nuit parmi les pages utiles (étape 3), et son API est recherchée à
+nouveau tous les 30 jours. Le récapitulatif l'annonce (🌱) ; `/remove` la retire
 et elle n'est plus jamais reproposée. **À l'essai** : elle est retirée si elle n'a **aucune** offre
 pertinente pendant 30 jours. Ne sont jamais retirées les entreprises que tu as ajoutées, ni celles
-qui donnent des offres, même si leur API disparaît et que l'IA doit les lire. `/add` avec
+qui donnent des offres, même si l'IA doit les lire et qu'aucun accès gratuit n'est jamais trouvé. `/add` avec
 l'adresse d'une entreprise à l'essai la garde définitivement.
 
 `discovery.auto: false` désactive tout l'élargissement. `--no-ai` et `--dry-run` n'utilisent que

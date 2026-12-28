@@ -67,6 +67,7 @@ class Base(unittest.TestCase):
             self.addCleanup(p.stop)
         # aucune IA par défaut : tout appel inattendu échoue
         self.locate = self.patch("collect.ai_locate.locate", side_effect=AssertionError("recherche payante"))
+        self.read = self.patch("collect.ai_fallback.query", side_effect=AssertionError("lecture payante"))
         self.search = self.patch("pipeline.widen.discover_companies", return_value=([], 0.0, None))
         claude_query.start_run(2.0)
         self.addCleanup(claude_query.start_run, None)
@@ -197,15 +198,69 @@ class Paid(Base):
                  (("Uno", "https://uno.com/jobs"), ("Dos", "https://www.linkedin.com/company/dos"), ("Tres", None))]
         self.search.side_effect = spend(0.3, (found, 0.3, None))
         self.locate.side_effect = spend(0.15, Located(cost=0.15, error="introuvable"))
+        self.read.side_effect = None
+        self.read.return_value = ([], 0.1, None)
         claude_query.start_run(0.60)
         widen.widen(config(), FakeHttp(text={"https://uno.com/jobs": "<html/>"}), [])
-        self.assertEqual(self.statuses(), {"Uno": "no_api", "Dos": "no_api", "Tres": "pending"})
+        self.assertEqual(self.statuses(), {"Uno": "to_read", "Dos": "no_api", "Tres": "pending"})
         self.assertIsNone(self.locate.call_args_list[1][0][1])        # adresse LinkedIn jamais utilisée
         self.search.side_effect = None
         claude_query.start_run(2.0)
         widen.widen(config(), FakeHttp(), [])
         self.assertEqual(self.locate.call_count, 3)                   # reprise sans repayer la recherche web
         self.assertEqual(self.statuses()["Tres"], "no_api")
+
+    PAGE = {"https://uno.com/jobs": "<html/>"}
+    OFFER = Job("Ingénieur données", "https://uno.com/jobs/1", location="Paris", score=0.9)
+
+    def suggest_uno(self):
+        self.search.side_effect = spend(0.1, ([{"name": "Uno", "careers_url": "https://uno.com/jobs", "reason": None}], 0.1, None))
+        self.locate.side_effect = spend(0.1, Located(cost=0.1, error="introuvable"))
+
+    def test_without_free_access_company_enters_if_ai_finds_offers(self):
+        self.suggest_uno()
+        self.read.side_effect = spend(0.1, ([self.OFFER], 0.1, None))
+        http = FakeHttp(text=self.PAGE)
+        [(c, out)] = widen.widen(config(), http, []).added
+        self.assertEqual(http.calls.count("https://uno.com/jobs"), 1)  # page contrôlée une seule fois
+        self.assertEqual((c["name"], c["ats"], out.ai_used, len(out.relevant)), ("Uno", None, True, 1))
+        [live] = store.load_companies({})
+        self.assertEqual((live["ai_read"], live["stats"]["last_hit_at"]), (date.today().isoformat(),) * 2)
+        self.assertFalse(service.ai_locate.due(live, 30))             # recherche d'API pas repayée demain
+        self.assertTrue(service.reading_first(live, 30))              # relue chaque nuit, avant l'élargissement
+        self.assertFalse(store.trial_over(live, 30))
+        self.assertIn("lue par l'IA", daily.describe([(c, out)])[0][1])
+
+    def test_without_free_access_nor_offer_company_stays_out(self):
+        for jobs in ([], [Job("Data Engineer", "u", location="Berlin", score=0.9)]):
+            leads.remember("Uno", "https://uno.com/jobs", leads.TO_READ)
+            self.read.side_effect = spend(0.1, (jobs, 0.1, None))
+            widen.widen(config(), FakeHttp(text=self.PAGE), [])
+            self.assertEqual((self.names(), self.statuses()), ([], {"Uno": "nothing"}))
+
+    def test_reading_waits_for_budget_without_paying_the_search_again(self):
+        leads.remember("Uno", "https://uno.com/jobs", leads.TO_READ)
+        claude_query.start_run(0.1)
+        claude_query._run["spent"] = 0.08
+        widen.widen(config(), FakeHttp(text=self.PAGE), [])
+        self.assertEqual(self.statuses(), {"Uno": "to_read"})
+        claude_query.start_run(2.0)
+        self.read.side_effect = spend(0.1, ([self.OFFER], 0.1, None))
+        self.assertEqual(len(widen.widen(config(), FakeHttp(text=self.PAGE), []).added), 1)
+        self.locate.assert_not_called()
+
+    def test_page_refusing_robots_is_never_read_by_ai(self):
+        leads.remember("Uno", "https://uno.com/jobs", leads.TO_READ)
+        widen.widen(config(), FakeHttp(text={"https://uno.com/jobs": FetchError("HTTP 403", False, 403)}), [])
+        self.assertEqual(self.statuses(), {"Uno": "no_api"})
+        self.read.assert_not_called()
+
+    def test_ai_down_while_reading(self):
+        leads.remember("Uno", "https://uno.com/jobs", leads.TO_READ)
+        self.read.side_effect = lambda *a: ([], 0.0, "erreur claude -p")
+        w = widen.widen(config(), FakeHttp(text=self.PAGE), [])
+        self.assertEqual((self.statuses(), w.error), ({"Uno": "to_read"}, "erreur claude -p"))
+        self.search.assert_not_called()
 
     def test_without_ai_leads_are_kept_for_later(self):
         widen.widen(config(), FakeHttp(), [], [self.SITE], allow_paid=False)
@@ -379,6 +434,16 @@ class NightlyRun(Base):
         self.assertIn("useful/1", msg)
         self.assertNotIn("Quiet", msg)                           # attente normale : pas d'alerte
         self.assertEqual(sorted(self.names()), ["Quiet", "Useful"])
+
+    def test_own_companies_read_first_then_oldest_reading(self):
+        log = []
+        self.follow("Auto1", added_by="auto", hit=1, read=1, locate=3)
+        self.follow("Auto2", added_by="auto", hit=1, read=2, locate=3)
+        self.follow("Mienne", hit=1, read=1, locate=3)
+        with mock.patch("collect.ai_fallback.query", side_effect=lambda n, *a: log.append(n) or ([], 0.1, None)):
+            self.run_daily(config(), FakeHttp(text={f"https://{n}.com/c": "<html/>" for n in ("auto1", "auto2", "mienne")}))
+        self.assertEqual(log, ["Mienne", "Auto2", "Auto1"])
+        self.assertEqual(len(self.names()), 3)
 
     def test_digest_announces_added_and_expired(self):
         self.catalog = [row("Acme")]

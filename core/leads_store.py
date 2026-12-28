@@ -13,9 +13,10 @@ from core import company_store as store
 
 REFUSED = "refused"      # retirée par l'utilisateur : jamais reproposée
 NOTHING = "nothing"      # lisible gratuitement, mais aucune offre pour le profil
-NO_API = "no_api"        # aucun accès direct trouvé
+NO_API = "no_api"        # aucun accès direct trouvé, et page illisible par l'IA
 EXPIRED = "expired"      # essai terminé sans aucune offre
 ERROR = "error"          # panne passagère
+TO_READ = "to_read"      # aucun accès direct trouvé, page pas encore lue par l'IA
 PENDING = "pending"      # à reprendre au prochain run (budget ou quota atteint)
 
 ERROR_RETRY_DAYS = 7

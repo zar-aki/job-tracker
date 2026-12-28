@@ -5,6 +5,7 @@ from __future__ import annotations
 from core.claude_query import ask
 from core.models import Job
 
+TIMED_OUT = "délai dépassé (IA)"
 JOB_FIELDS = '{"title": ..., "location": ..., "url": ..., "score": ...}'
 
 
@@ -44,5 +45,5 @@ def query(name: str, url: str, cfg: dict) -> tuple[list[Job], float, str | None]
                         location=str(d.get("location") or ""), score=score))
     error = None
     if res.error:
-        error = "délai dépassé (IA)" if res.timed_out else "erreur claude -p"
+        error = TIMED_OUT if res.timed_out else "erreur claude -p"
     return jobs, res.cost_usd, error

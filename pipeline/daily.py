@@ -108,6 +108,9 @@ def main():
             logging.info(f"{c['name']}: repli IA, " + (out.result.error if out.postponed else f"coût ${out.ai_cost:.3f}"))
     to_read = [c for c in companies if allow_ai and service.needs_reading(outcomes[c["url"]], cfg)]
     first = [c for c in to_read if args.only or service.reading_first(c, cfg["discovery"]["trial_days"])]
+    # si le budget ne suffit pas à toutes : celles de l'utilisateur d'abord, puis celles qui
+    # ont déjà donné des offres, puis les plus anciennement lues (chacune son tour)
+    first.sort(key=lambda c: (c["added_by"] == store.AUTO, not c["stats"]["last_hit_at"], c.get("ai_read") or ""))
     read(first, True)
 
     added, wide_error = [], None
@@ -188,7 +191,8 @@ def main():
 
 def describe(added) -> list[tuple[str, str, int]]:
     """Entreprises ajoutées à l'essai, pour le récapitulatif : (nom, source, offres pertinentes)."""
-    return [(c["name"], service.api_label(out), len(out.relevant)) for c, out in added]
+    return [(c["name"], "lue par l'IA, pas encore d'accès gratuit" if out.ai_used else service.api_label(out),
+             len(out.relevant)) for c, out in added]
 
 
 def run():

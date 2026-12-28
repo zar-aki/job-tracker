@@ -1,15 +1,19 @@
 """Élargissement automatique : ajoute de nouvelles entreprises à la liste suivie.
 
-Une entreprise n'entre que si ses offres se lisent SANS IA et qu'au moins une
-correspond au profil par son titre, dans la zone. Elle est à l'essai : sans aucune offre pendant
+Une entreprise n'entre que si au moins une de ses offres correspond au profil, dans la
+zone. On cherche d'abord à la lire SANS IA ; si c'est impossible, l'IA lit sa page, et
+l'entreprise entre quand même si elle y trouve une offre : elle passe alors dans les
+lectures quotidiennes prioritaires (service.reading_first), et son API est recherchée à
+nouveau tous les `ai_locate_retry_days`. Elle est à l'essai : sans AUCUNE offre pendant
 `discovery.trial_days` jours, elle est retirée (core/company_store.trial_over).
 
 Du gratuit vers le payant, avec ce qui reste du budget du run :
   1. pistes en attente, employeurs vus dans les alertes LinkedIn / Indeed, puis
      catalogue : API cherchée sans IA ;
   2. pistes prometteuses sans API reconnue : recherche IA de l'API (payée une fois) ;
-  3. recherche web de nouveaux employeurs, dimensionnée pour que le reste du budget
-     suffise à identifier l'API de chacun, puis mêmes étapes 1 et 2.
+  3. pages restées sans API : lues une fois par l'IA ;
+  4. recherche web de nouveaux employeurs, dimensionnée pour que le reste du budget
+     suffise à identifier l'API de chacun, puis mêmes étapes 1 à 3.
 On s'arrête dès que `max_added_per_run` entreprises sont ajoutées."""
 from __future__ import annotations
 
@@ -18,8 +22,9 @@ import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import date
 
-from collect import ai_locate, ats, jobsites
+from collect import ai_fallback, ai_locate, ats, jobsites
 from collect.ats import Http
 from collect.ats.identity import same_name
 from collect.tracker import CheckResult
@@ -27,7 +32,7 @@ from core import claude_query
 from core import company_store as store
 from core import leads_store as leads
 from discovery import catalog, discover_companies
-from match import convincing
+from match import convincing, in_zone
 from pipeline import service
 from pipeline.service import Outcome, SiteOutcome
 
@@ -56,7 +61,9 @@ def widen(cfg: dict, http: Http, companies: list[dict], sites: list[SiteOutcome]
     w = _Widener(cfg, http, companies, allow_paid, save)
     if cfg["discovery"]["auto"]:
         w.process(w.free_candidates(sites))
+        w.read_waiting()
         w.process(w.web_search())
+        w.read_waiting()
         logging.info(f"Élargissement : {w.result.tried} entreprise(s) essayée(s), {len(w.result.added)} ajoutée(s)")
     return w.result
 
@@ -68,17 +75,28 @@ class _Widener:
         self.locate_budget = cfg["collect"]["ai_locate_budget_usd"]
         self.paid = allow_paid                  # devient faux si l'IA ne répond plus
         self.can_locate = cfg["collect"]["ai_locate_enabled"]
+        self.can_read = cfg["collect"]["ai_fallback_enabled"]
         self.followed = list(companies)
         self.memory = leads.load()
         self.closed = leads.closed(self.memory, self.d["retry_days"])
+        self.to_read = [Candidate(l["name"], l["url"], "en attente") for l in self.memory
+                        if l["status"] == leads.TO_READ and not self.is_followed(l["name"], l["url"])]
+        self.checked: dict[str, tuple] = {}     # contrôles gratuits de ce soir, par page
         self.result = Widening()
 
     # --- candidats -----------------------------------------------------------------
 
-    def known(self, name: str, url: str | None) -> bool:
+    @staticmethod
+    def among(companies: list[dict], name: str, url: str | None) -> bool:
         key = store.normalize_url(url) if url else None
         return any((key and key == (c["url"] and store.normalize_url(c["url"]))) or same_name(name, c["name"])
-                   for c in self.followed + self.closed)
+                   for c in companies)
+
+    def is_followed(self, name: str, url: str | None) -> bool:
+        return self.among(self.followed, name, url)
+
+    def known(self, name: str, url: str | None) -> bool:
+        return self.is_followed(name, url) or self.among(self.closed, name, url)
 
     def free_candidates(self, sites) -> list[Candidate]:
         tries = max(0, self.d["tries_per_run"])
@@ -127,6 +145,7 @@ class _Widener:
         self.result.tried += len(cands)
         with ThreadPoolExecutor(max_workers=self.cfg["pipeline"]["max_workers"]) as pool:
             trials = list(pool.map(self.try_free, cands))
+        self.checked.update({t[0].url: t for t in trials if t[0].url})
         to_locate = []
         for cand, company, out in sorted(trials, key=lambda t: -self.matching(t[2])):
             if self.matching(out):
@@ -166,7 +185,7 @@ class _Widener:
     def locate(self, cand: Candidate):
         """Recherche IA de l'API, si le budget la couvre ; sinon la piste attend."""
         if not self.can_locate:
-            return self.remember(cand, leads.NO_API)
+            return self.wait_for_reading(cand)
         if not self.paid or self.full() or not claude_query.can_afford(self.locate_budget):
             return self.remember(cand, leads.PENDING)
         loc = ai_locate.locate(cand.name, cand.url, self.cfg, self.http, service.queries_for(self.cfg))
@@ -175,7 +194,9 @@ class _Widener:
             self.result.error = loc.error
             return self.remember(cand, leads.PENDING)
         if not loc.board:
-            return self.remember(cand, leads.NO_API)
+            # à défaut de page carrières connue, celle que l'IA a trouvée chez un ATS non reconnu
+            page = cand.url or next((u for u in loc.urls if not jobsites.site_of(u)), None)
+            return self.wait_for_reading(Candidate(cand.name, page, cand.origin))
         found = Candidate(cand.name, loc.url, cand.origin)
         if not loc.jobs:                        # API trouvée, momentanément indisponible
             return self.remember(found, leads.ERROR)
@@ -187,10 +208,42 @@ class _Widener:
         else:
             self.remember(found, leads.NOTHING)
 
+    def wait_for_reading(self, cand: Candidate):
+        if not self.can_read or not cand.url:
+            return self.remember(cand, leads.NO_API)
+        self.remember(cand, leads.TO_READ)      # recherche d'API déjà payée : on reprendra ici
+        self.to_read.append(cand)
+
+    def read_waiting(self):
+        """Pages sans accès direct : lues par l'IA tant que le budget le permet. Les
+        autres restent en attente pour un prochain run."""
+        budget = self.cfg["collect"]["ai_fallback_budget_usd"]
+        while self.can_read and self.to_read and self.paid and not self.full() and claude_query.can_afford(budget):
+            self.read(self.to_read.pop(0))
+
+    def read(self, cand: Candidate):
+        _, company, out = self.checked.get(cand.url) or self.try_free(cand)
+        if self.matching(out):                  # lisible sans IA depuis
+            return self.add(cand, company, out)
+        if not company or not out.result.needs_ai:
+            return self.remember(cand, leads.NO_API)        # page qui refuse les robots : pas de lecture
+        company["ai_locate"] = {"date": date.today().isoformat(), "found": False, "urls": []}
+        out = service.read_by_ai(company, out, self.cfg)
+        if out.result.status == "error":
+            if out.result.ai_read or out.result.error == ai_fallback.TIMED_OUT:
+                return self.remember(cand, leads.ERROR)
+            self.paid, self.result.error = False, out.result.error      # IA indisponible
+            return self.remember(cand, leads.TO_READ)
+        if any(in_zone(j, self.cfg["location"]) for j in out.relevant):  # titre déjà jugé par l'IA
+            self.add(cand, company, out)
+        else:
+            self.remember(cand, leads.NOTHING)
+
     # --- résultats -----------------------------------------------------------------
 
     def add(self, cand: Candidate, company: dict, out: Outcome):
-        if any(c["url"] == company["url"] or c.get("ats") == out.result.board for c in self.followed):
+        board = out.result.board
+        if any(c["url"] == company["url"] or (board and c.get("ats") == board) for c in self.followed):
             return self.remember(cand, leads.NOTHING)       # même tableau d'offres qu'une entreprise suivie
         if self.full():
             return self.remember(Candidate(cand.name, company["url"], cand.origin), leads.PENDING)
