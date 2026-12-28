@@ -25,7 +25,7 @@ mkdir -p "$SCRIPT_DIR/data" "$SCRIPT_DIR/logs"
 echo "=== Vérification de la commande claude (repli IA, facultatif) ==="
 if ! command -v claude >/dev/null 2>&1; then
     echo "⚠️  La commande 'claude' n'est pas trouvée dans le PATH."
-    echo "   job_alert_bot.py utilisera le chemin absolu codé en dur dans core/claude_query.py."
+    echo "   Sans elle, seules les entreprises gratuites sont lues. Si elle est installée ailleurs : ai.claude_bin dans config.local.yaml."
 else
     echo "✅ claude trouvé : $(command -v claude)"
 fi

@@ -20,7 +20,7 @@ h1{font-size:24px;margin:0 0 4px}.sub{color:var(--mute);margin:0 0 22px}
 .gate{background:#fff8e6;border:1px dashed #d69e2e;border-radius:8px;padding:10px 14px;margin:10px 0;font-size:13.5px}
 </style></head><body>
 <h1>Récupération des offres : la qualité d'abord, le coût ensuite</h1>
-<p class="sub">Pour chaque entreprise suivie. Les sources sont classées en paliers de qualité ; dans un même palier, la moins coûteuse est tentée en premier. La détection n'est faite qu'une fois : ensuite, le bot interroge chaque jour la source mémorisée (étape 0).</p>
+<p class="sub">Pour chaque entreprise suivie. Les sources sont classées en paliers de qualité ; dans un même palier, la moins coûteuse est tentée en premier. La détection n'est faite qu'une fois : ensuite, le bot interroge chaque jour la source mémorisée (étape 0). Les étapes payantes puisent dans <code>budget_collect_usd</code> pour une entreprise suivie, dans <code>budget_discovery_usd</code> pour une nouvelle.</p>
 <div class="legend">
 <span><span class="tier tA">A</span>API officielle d'un ATS : liste complète, lieu, date</span>
 <span><span class="tier tB">B</span>JSON du site : structuré, parfois partiel</span>
@@ -31,8 +31,8 @@ h1{font-size:24px;margin:0 0 4px}.sub{color:var(--mute);margin:0 0 22px}
 <span><i class="dot" style="background:var(--free)"></i>gratuit, 0 à 1 requête</span>
 <span><i class="dot" style="background:var(--net)"></i>gratuit, plusieurs requêtes</span>
 <span><i class="dot" style="background:var(--cpu)"></i>gratuit mais lourd (navigateur)</span>
-<span><i class="dot" style="background:var(--ai1)"></i>IA, payée une fois</span>
-<span><i class="dot" style="background:var(--ai2)"></i>IA, payée à chaque run</span>
+<span><i class="dot" style="background:var(--ai1)"></i>IA, payée une fois (deux essais au plus)</span>
+<span><i class="dot" style="background:var(--ai2)"></i>IA, payée à chaque lecture</span>
 </div>
 
 <div class="phase">Chaque jour</div>
@@ -51,19 +51,19 @@ h1{font-size:24px;margin:0 0 4px}.sub{color:var(--mute);margin:0 0 22px}
 <div class="step" style="--c:var(--free)"><div class="n">7</div><div><div class="t">Sitemap du site</div><div class="d">Toutes les fiches listées ; le titre est déduit de l'adresse, et les fiches qui contiennent un mot recherché sont ouvertes pour obtenir le titre et le lieu.</div></div><div class="cost"><b>Gratuit</b>1 à quelques requêtes</div></div>
 <div class="step" style="--c:var(--free)"><div class="n">8</div><div><div class="t">Liste HTML</div><div class="d">Au moins 5 liens de fiches de même forme ; premières pages seulement.</div></div><div class="cost"><b>Gratuit</b>0 requête (+ pages suivantes)</div></div>
 
-<div class="gate"><b>Contrôle qualité.</b> La source est <b>satisfaisante</b> si elle est de palier A, ou de palier B avec le lieu d'au moins la moitié des offres : on s'arrête là, sans dépense. Sinon (rien trouvé, palier C, ou palier B sans lieu), on cherche une meilleure source et l'on garde la meilleure des deux. Cette recherche est faite au plus une fois tous les 30 jours.</div>
+<div class="gate"><b>Contrôle qualité.</b> La source est <b>satisfaisante</b> si elle est de palier A, ou de palier B avec le lieu d'au moins la moitié des offres : on s'arrête là, sans dépense. Sinon (rien trouvé, palier C, ou palier B sans lieu), on cherche une meilleure source et l'on garde la meilleure des deux. Cette recherche est faite au plus une fois tous les 30 jours ; sa partie payante (étape 9) est abandonnée après un second essai sans résultat (<code>ai_locate_retries</code>).</div>
 
 <div class="phase">Recherche d'une meilleure source</div>
 <div class="step" style="--c:var(--ai1)"><div class="n">9</div><div><div class="t"><span class="tier tA">A</span>Recherche IA de l'API</div><div class="d">L'IA cherche l'adresse du tableau chez l'ATS ; nos connecteurs la vérifient, puis elle est mémorisée. Les runs suivants repassent par l'étape 0, gratuite. C'est la seule étape tentée quand la page refuse les robots.</div></div><div class="cost"><b>≈ 0,08 $, une fois</b>plafond 0,15 $</div></div>
 <div class="step" style="--c:var(--cpu)"><div class="n">10</div><div><div class="t"><span class="tier tB">B</span>Apprentissage par navigateur</div><div class="d">Si l'étape 9 n'a rien donné de satisfaisant : Chromium ouvre la page une fois et repère la requête qui charge les offres, ensuite rejouée sans navigateur. Jamais sur une page qui refuse les robots.</div></div><div class="cost"><b>Gratuit</b>30 à 120 s de calcul, une fois</div></div>
 <div class="arrow">toujours aucune offre ↓</div>
 <div class="phase"><span class="tier tD">D</span>Dernier recours</div>
-<div class="step" style="--c:var(--ai2)"><div class="n">11</div><div><div class="t">Repli IA : lecture de la page</div><div class="d">L'IA lit la page et renvoie les offres pertinentes. Rien n'est mémorisé : l'opération se répète à chaque run. Elle passe donc après les recherches d'API (étape 9) de toutes les entreprises ; les pages qui ne donnent plus rien passent en tout dernier, avec une lecture garantie par semaine.</div></div><div class="cost"><b>≤ 0,25 $ par run</b>par entreprise</div></div>
+<div class="step" style="--c:var(--ai2)"><div class="n">11</div><div><div class="t">Repli IA : lecture de la page</div><div class="d">L'IA lit la page et renvoie les offres pertinentes. Elle se paie à chaque lecture et passe donc après les recherches d'API (étape 9) de toutes les entreprises. Rythme : chaque nuit si l'entreprise a donné une nouvelle offre depuis moins d'une semaine, tous les 3 jours jusqu'à deux semaines, sinon une fois par semaine. Budget de la nuit atteint : la page passe en premier la nuit suivante.</div></div><div class="cost"><b>≤ 0,25 $ par lecture</b>par entreprise</div></div>
 
 <div class="note"><h2>Comment l'ordre est choisi</h2><ul>
-<li><span class="ok">La qualité d'abord :</span> toutes les sources A gratuites passent avant le JSON du site (B), qui passe avant les sources reconstruites (C). L'IA payée à chaque run (D) reste le dernier recours.</li>
+<li><span class="ok">La qualité d'abord :</span> toutes les sources A gratuites passent avant le JSON du site (B), qui passe avant les sources reconstruites (C). L'IA payée à chaque lecture (D) reste le dernier recours.</li>
 <li><span class="ok">Le coût ensuite, à qualité égale :</span> dans le palier A, l'adresse et la page (0 à 4 requêtes) passent avant le sous-domaine officiel (≤ 6), qui passe avant les sondes (10 à 60). Dans le palier C, le sitemap passe avant la liste HTML : il couvre toutes les offres, pas seulement les premières pages.</li>
-<li><span class="warn">Pourquoi l'IA (9) passe avant le navigateur (10) :</span> elle vise une API officielle (A), alors que le navigateur ne donne au mieux qu'un JSON du site (B). La qualité prime, et le coût reste faible : quelques centimes, une fois par entreprise, et seulement quand aucune source gratuite satisfaisante n'existe. Une source B satisfaisante (Shopify : 123 offres, toutes avec le lieu) ne déclenche aucune dépense.</li>
+<li><span class="warn">Pourquoi l'IA (9) passe avant le navigateur (10) :</span> elle vise une API officielle (A), alors que le navigateur ne donne au mieux qu'un JSON du site (B). La qualité prime, et le coût reste faible : quelques centimes, deux fois au plus par entreprise, et seulement quand aucune source gratuite satisfaisante n'existe. Une source B satisfaisante (Shopify : 123 offres, toutes avec le lieu) ne déclenche aucune dépense.</li>
 <li>Pour tout couper, mets <code>collect.ai_locate_enabled: false</code> dans config.yaml : le navigateur prend alors directement le relais.</li>
 </ul></div>
 </body></html>

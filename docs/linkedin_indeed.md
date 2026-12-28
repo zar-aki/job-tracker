@@ -79,5 +79,5 @@ Indeed ; la connexion d'un compte Indeed reste à faire chez toi. Le connecteur 
 
 LinkedIn et Indeed servent à **ne rien rater** chez des employeurs que tu ne suis pas ; la page
 carrières reste la meilleure source (liste complète, lien direct, description). À offre égale, le
-bot garde donc le lien de la page carrières. Un employeur intéressant repéré par une alerte mérite
-un `/add` de sa page carrières.
+bot garde donc le lien de la page carrières. Les employeurs repérés par une alerte sont d'ailleurs
+essayés automatiquement comme nouvelles entreprises à suivre (README, « Nouvelles entreprises »).

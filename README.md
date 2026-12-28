@@ -4,7 +4,8 @@ Suit une **liste d'entreprises** (URL de leur page carrières) et t'envoie sur
 Telegram les nouvelles offres correspondant à ton profil. Pour chaque page, le
 bot **identifie automatiquement l'API de l'ATS** qui la propulse (Greenhouse,
 Lever, Workday…) et l'interroge directement : rapide, gratuit, fiable. L'IA
-(`claude -p`) n'est qu'un **repli** pour les pages dont aucune API n'est reconnue.
+(`claude -p`) ne sert qu'aux pages dont aucune API n'est reconnue et à la recherche
+de nouvelles entreprises, dans la limite de deux budgets par nuit.
 
 ## Architecture
 
@@ -31,79 +32,41 @@ Dépendances autorisées : `core` ← tous ; `discovery`, `collect`, `match` ←
 
 ## Fonctionnement
 
-Schéma de l'ordre des tentatives et de leur coût : [`docs/strategie_recuperation.html`](docs/strategie_recuperation.html).
+Chaque nuit (cron, 1h00 : voir `setup.sh`), dans cet ordre :
 
-À chaque run (cron, 4h00) :
+1. **Commandes Telegram** reçues depuis la dernière nuit (`/add`, `/remove`…).
+2. **Entreprises gratuites** : toutes lues, en parallèle, par leur API déjà identifiée. Sans API
+   connue, le bot la cherche sans IA (voir « Détection de l'API »).
+3. **LinkedIn et Indeed**, si activés : alertes e-mail et connecteur Indeed.
+4. **Entreprises payantes** (sans API) : l'IA cherche leur API, sinon lit leur page.
+5. **Nouvelles entreprises** : le bot élargit la liste tout seul.
+6. **Tri** des offres, sans IA : mots-clés, exclusions, lieu (`match/matcher.py`).
+7. **Doublons** écartés, puis envoi de **toutes** les nouvelles offres sur Telegram, sans limite de
+   nombre et en plusieurs messages s'il le faut : tes entreprises, puis LinkedIn / Indeed, puis
+   celles du bot. Le message indique aussi les entreprises ajoutées ou retirées, les sources en
+   échec et la dépense de chaque budget.
 
-1. Traite les commandes Telegram reçues depuis le dernier run (`/add`, `/remove`…).
-2. Pour chaque entreprise de `data/companies.json`, en parallèle :
-   - API déjà identifiée → on l'interroge ; sinon **détection** (voir plus bas) ;
-   - source absente ou **médiocre** (sitemap, liste HTML, JSON du site sans lieu ;
-     voir `collect/quality.py`) → recherche d'une meilleure source, au plus une fois
-     tous les 30 jours : **recherche IA de l'API** (palier A, quelques centimes, mémorisée ;
-     deux essais en tout), puis apprentissage par navigateur (palier B, gratuit) ; la
-     meilleure source est gardée ;
-   - toujours aucune offre → repli IA (lecture de la page, plus ou moins souvent, plafonnée), si activé.
-   L'ordre suit la **qualité d'abord, le coût ensuite**.
-3. **LinkedIn et Indeed**, si activés (`collect.jobsites`) : lit les alertes e-mail reçues et interroge le
-   connecteur Indeed (voir plus bas).
-4. **Élargit** la liste avec de nouvelles entreprises (voir ci-dessous).
-5. Filtre localement (mots-clés, exclusions, lieu — `match/matcher.py`, sans IA),
-   déduplique contre `data/jobs_seen.csv`, envoie les nouveautés sur Telegram.
+Seules les étapes 4 et 5 et le connecteur Indeed utilisent l'IA. Ordre détaillé des tentatives pour
+une entreprise : [`docs/strategie_recuperation.html`](docs/strategie_recuperation.html).
 
-**Doublons** (`core/seen_jobs.py`) : une offre est déjà vue si son lien l'est, ou si une offre au même
-titre, chez la même entreprise et au même lieu a été envoyée depuis moins de 60 jours. Exception sur
-les pages carrières : si l'ancien lien y est toujours en ligne, ce sont deux postes distincts, et le
-second est envoyé.
+### Entreprises gratuites
 
-Le message liste aussi les entreprises ajoutées ou retirées par le bot, et les sources en échec.
+Toutes lues chaque nuit, sans limite de nombre : celles de ta liste et celles que le bot ajoute
+lui-même, à commencer par un catalogue de 268 entreprises déjà lues sans IA par le banc d'essai.
+Il les garde même sans offre pour toi ce soir : les surveiller ne coûte rien, et une offre peut
+paraître demain. Une entreprise du catalogue qui n'a pas répondu est réessayée la nuit suivante, sauf
+si son site refuse les robots.
 
-## Budgets et élargissement (`pipeline/widen.py`)
+### Entreprises payantes
 
-Lire une entreprise par son API est gratuit. Faire lire sa page par l'IA se paie à chaque lecture,
-alors que trouver son API ne se paie qu'une fois. Chaque nuit dispose de **deux budgets séparés**
-(ce qui reste de l'un ne passe pas à l'autre) :
+Faire lire une page par l'IA se paie à chaque lecture, alors que trouver son API ne se paie qu'une
+fois. Le bot cherche donc d'abord à les rendre gratuites :
 
-**`pipeline.budget_collect_usd` (2 $) : les entreprises suivies**, dans cet ordre :
-
-1. recherche Indeed par son connecteur, si elle est activée (environ un centime) ;
-2. **recherche de l'API** des entreprises qui n'en ont pas (0,15 $ au plus par essai). Rien trouvé :
-   nouvel essai après `collect.ai_locate_retry_days` (30 jours), `collect.ai_locate_retries` fois
-   (1), puis abandon. Le bot continue de chercher sans IA chaque nuit, et l'IA de lire la page ;
-3. lecture par l'IA (0,25 $ au plus) des pages restées sans API dont c'est le tour (tableau
-   ci-dessous) : celles reportées une nuit précédente, puis les tiennes, puis celles qui ont déjà
-   donné une offre, puis les plus anciennement lues.
-
-**`pipeline.budget_discovery_usd` (2 $) : les nouvelles entreprises.** Les trouver, chercher leur API,
-lire leur page une première fois. Une fois ajoutées, elles relèvent du premier budget.
-
-Budget atteint : le travail restant est noté et reprend la nuit suivante avec un budget neuf, en
-commençant par le plus ancien et sans repayer ce qui a déjà été fait (vérifié sur 100 nuits simulées :
-`tests/test_resume.py`). Il en va de même si le run est interrompu ou si Telegram est en panne : les
-offres non envoyées repartent la nuit suivante. Pour les nouvelles entreprises, les pages déjà en
-attente de lecture passent d'abord, dans la limite de la moitié du budget.
-La notation des offres ne coûte rien : elle est faite sans IA (`match/`), sauf pour les pages lues
-par l'IA, qui les note dans le même appel. 0 = aucune dépense, `null` = pas de limite. Le message indique ce que
-chaque budget a dépensé.
-
-**Les entreprises gratuites sont toutes lues chaque nuit**, sans limite de nombre : celles de ta
-liste et celles que le bot ajoute lui-même, à commencer par un catalogue de 268 entreprises déjà
-lues sans IA par le banc d'essai. Il les garde même sans offre pour toi ce soir : les surveiller ne
-coûte rien, et une offre peut paraître demain. Mesuré sur le catalogue entier : 20 minutes la
-première nuit (242 entreprises ajoutées), puis 7 à 14 selon le nombre d'échecs à réessayer. Une
-entreprise du catalogue qui n'a pas répondu est réessayée la nuit suivante, sauf si son site refuse
-les robots.
-
-**Les entreprises payantes** (sans API, lues par l'IA) sont choisies :
-
-- d'où viennent-elles : tes ajouts, les employeurs vus dans les offres LinkedIn / Indeed (si ces sites
-  sont activés), et une recherche web qui demande autant de noms que le reste du budget permet
-  d'en identifier (4 avec 1 $, 11 avec 2 $, aucun sous 0,45 $) ;
-- on cherche d'abord leur API : si elle est trouvée, elles deviennent gratuites ;
-- sinon l'IA lit leur page une fois (0,25 $ au plus) : elles n'entrent que si elle y trouve une
-  offre pour toi, 5 par nuit au plus. Leur API est recherchée à nouveau une fois, 30 jours plus tard ;
-- ensuite, elles sont relues d'autant plus souvent qu'elles donnent de **nouvelles** offres (les tiennes
-  aussi ; `--only <nom>` force la lecture) :
+- **Recherche de l'API** par l'IA (0,15 $ au plus). Rien trouvé : `collect.ai_locate_retries` nouvel
+  essai (1), `collect.ai_locate_retry_days` jours plus tard (30), puis abandon. La recherche sans IA
+  continue chaque nuit.
+- **Lecture de la page** par l'IA en attendant (0,25 $ au plus), d'autant plus souvent que
+  l'entreprise donne de nouvelles offres (`--only <nom>` force la lecture) :
 
   | Dernière nouvelle offre (ou ajout) | Lecture par l'IA |
   |---|---|
@@ -111,20 +74,76 @@ les robots.
   | 1 à 2 semaines | tous les 3 jours |
   | plus de 2 semaines | une fois par semaine |
 
-- ajoutée par le bot et sans **aucune** offre depuis 30 jours : retirée, et réessayée après 90 jours.
-  Tant qu'elle donne des offres, elle reste, même si aucun accès gratuit n'est jamais trouvé.
+### Nouvelles entreprises (`pipeline/widen.py`)
 
-Tes propres entreprises ne sont jamais retirées. `/remove` retire une entreprise du bot et elle
-n'est plus jamais reproposée ; `/add` avec son adresse la garde définitivement.
+- **D'où elles viennent** : le catalogue, les employeurs vus dans les offres LinkedIn / Indeed (si ces
+  sites sont activés), et une recherche web par l'IA, qui demande autant de noms que le budget permet
+  d'en identifier (11 avec 2 $, 4 avec 1 $, aucun sous 0,45 $).
+- **Lisible gratuitement** : ajoutée, sans condition.
+- **Sinon**, l'IA cherche son API, puis à défaut lit sa page une première fois : l'entreprise n'est
+  ajoutée que si elle a une offre pour toi, 5 par nuit au plus (`discovery.max_added_per_run`).
+- **Retrait** : une entreprise payante ajoutée par le bot et sans aucune offre depuis 30 jours
+  (`discovery.trial_days`) est retirée, et réessayée après 90 jours. Tant qu'elle donne des offres,
+  elle reste, même si aucun accès gratuit n'est jamais trouvé.
+- **Tes entreprises** ne sont jamais retirées. `/remove` écarte définitivement une entreprise du bot ;
+  `/add` avec son adresse la garde définitivement.
+- **Tri plus strict** pour les entreprises du bot : le titre doit correspondre et le lieu citer une de
+  tes villes ou un de tes pays.
 
-Pour les entreprises ajoutées par le bot, seules comptent les offres dont le **titre** correspond et
-dont le **lieu** cite une de tes villes ou un de tes pays.
+`discovery.auto: false` désactive tout l'élargissement.
 
-**Toutes** les nouvelles offres retenues sont envoyées la nuit même, sans limite de nombre, en
-plusieurs messages s'il le faut : tes entreprises d'abord, puis LinkedIn / Indeed, puis celles du bot.
+### Budgets
 
-`discovery.auto: false` désactive tout l'élargissement. `--no-ai` se limite aux entreprises
-gratuites ; `--dry-run` et `--only` n'élargissent pas.
+Chaque nuit dispose de deux budgets IA séparés : ce qui reste de l'un ne passe pas à l'autre.
+
+| Réglage | Par nuit | Paie, dans cet ordre |
+|---|---|---|
+| `pipeline.budget_collect_usd` | 2 $ | entreprises **suivies** : connecteur Indeed (environ un centime), recherche de leur API, lecture de leur page |
+| `pipeline.budget_discovery_usd` | 2 $ | **nouvelles** entreprises : pages déjà en attente (moitié du budget au plus), recherche de leur API, première lecture, recherche web |
+
+- 0 = aucune dépense, `null` = pas de limite. `--no-ai` : une nuit sans aucune IA.
+- La **notation** des offres est gratuite, sauf pour les pages lues par l'IA, qui les note dans le
+  même appel.
+- Ancien réglage `max_budget_usd_run` : encore accepté, et réparti à parts égales. Remplace-le par les
+  deux ci-dessus dans ton `config.local.yaml`.
+
+**Reprise.** Budget atteint : le travail restant est noté et reprend la nuit suivante avec un budget
+neuf, le plus ancien d'abord, sans repayer ce qui est fait. Il en va de même si le bot est interrompu.
+Si Telegram est en panne, les offres non envoyées repartent la nuit suivante. Vérifié sur 100 nuits
+simulées (`tests/test_resume.py`).
+
+### Doublons (`core/seen_jobs.py`)
+
+Toutes les offres envoyées sont notées dans `data/jobs_seen.csv`. Une offre n'est pas renvoyée si son
+lien y est déjà. Si le lien est nouveau mais que titre, entreprise et lieu sont identiques :
+
+| L'offre déjà envoyée… | Conclusion | Le bot |
+|---|---|---|
+| vient de disparaître du site de l'entreprise | son lien a changé | ne renvoie pas |
+| en a disparu depuis moins de 7 jours (`pipeline.repost_days`) | la même, remise en ligne | ne renvoie pas |
+| en a disparu depuis 7 jours ou plus | nouveau poste | envoie |
+| y est toujours, avec l'ancien lien | deux postes distincts | envoie |
+
+Une nuit où le site est en panne ne compte pas comme une disparition. Quand le bot ne voit pas la
+liste complète des offres (LinkedIn, Indeed, page lue par l'IA, premières pages d'un site), il ne peut
+pas savoir si l'une a été retirée : l'offre identique n'est alors renvoyée qu'après 60 jours sans avoir
+été vue. Dans le catalogue, 242 entreprises sur 247 donnent leur liste complète.
+
+### Ressources
+
+| Ressource | Limite |
+|---|---|
+| Crédits IA | deux budgets par nuit (ci-dessus) ; chaque appel a aussi son propre plafond ; un appel à la fois, 4 minutes au plus (`ai.timeout_seconds`) |
+| Processeur, mémoire | 8 entreprises gratuites lues en parallèle (`pipeline.max_workers`) ; navigateur et IA l'un après l'autre, jamais en parallèle |
+| Réseau | une seule requête à la fois par site, avec une pause de 0,3 s (2 s pour Workday) ; abandon après 40 s ; un essai de plus en cas d'erreur (`collect.network`) |
+| Volume lu | nombre de pages et d'offres plafonné par source (`collect.max_jobs`) ; 60 fiches ouvertes au plus par sitemap |
+| Disque | quelques fichiers dans `data/` ; `logs/job_alert.log` n'est pas purgé automatiquement |
+
+Mesuré sur le catalogue entier (247 entreprises), sans IA : 7 à 14 minutes par nuit selon le nombre
+d'échecs à réessayer (20 la première), moins d'une minute de calcul, car le bot attend surtout les
+sites, et environ 520 Mo de mémoire au plus fort. Quelques sites renvoient toutes leurs offres d'un
+coup (43 Mo pour SpaceX) : sur une petite machine, `pipeline.max_workers: 2` réduit la mémoire d'un
+quart environ, mais allonge la lecture.
 
 ## Ajouter des entreprises
 
@@ -226,9 +245,9 @@ par run ; au-delà, elles tournent d'un jour à l'autre. Avec plusieurs pays, pr
 
 - **Zone** : le lieu choisi dans l'alerte ou la recherche fait foi (« Puteaux » n'est pas écarté
   pour « Paris ») ; `trust_location: false` réapplique le filtre `location.cities`.
-- **Doublons** : une offre est aussi reconnue par son contenu (titre, entreprise, lieu, pendant
-  60 jours), car le lien Indeed change à chaque recherche et la même offre arrive par plusieurs
-  sources. À offre égale, le lien de la page carrières l'emporte.
+- **Doublons** : le lien Indeed change à chaque recherche et la même offre arrive par plusieurs
+  sources ; elle est donc reconnue par son contenu (voir « Doublons »). À offre égale, le lien de la
+  page carrières l'emporte.
 
 ## Détection de l'API (`collect/ats/`)
 
@@ -419,7 +438,7 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
 | `collect.email_alerts` | LinkedIn et Indeed | `imap_host`, `imap_port`, `folder`, `lookback_days`, `max_messages`, `trust_location`, `senders` (expéditeurs lus, par site) |
 | `collect.indeed_connector` | Indeed | `enabled`, `country`, `locations`, `max_searches`, `max_age_days`, `trust_location`, `budget_usd` |
 | `match` | 3. adéquation | `strictness`, `keep_unknown_location` |
-| `pipeline` | orchestration, notification | `max_workers`, `budget_collect_usd` et `budget_discovery_usd` (budgets IA du run, ou du jour avec `--listen` : au-delà, appels reportés au lendemain) |
+| `pipeline` | orchestration, notification | `max_workers` (entreprises lues en parallèle), `repost_days` (doublons), `budget_collect_usd` et `budget_discovery_usd` (budgets IA de la nuit, ou du jour avec `--listen`) |
 | `ai` | appel `claude -p` | `claude_bin`, `timeout_seconds`, `model` / `fallback_model` (alias `haiku` / `sonnet` : dernière version de chaque gamme ; le modèle réel et le coût du run sont affichés dans Telegram), `effort` (`low`, `medium`, `high`) |
 | `.env` | Telegram, alertes e-mail | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `MAIL_USER`, `MAIL_APP_PASSWORD` (secrets, non versionnés) |
 
@@ -429,8 +448,8 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
   1 = phrase exacte, 0,6 (défaut) ≈ 2 mots sur 3, 0 = tout passe. À 0,6, une offre dont seule la
   description cite un mot-clé passe aussi ; 0,65 ne garde que les titres.
 - `collect.ai_locate_enabled` / `ai_locate_budget_usd` (0,15 $) / `ai_locate_retry_days`
-  (30) / `ai_locate_retries` (1) : recherche IA ponctuelle de l'API — quelques centimes une fois par
-  entreprise (Pfizer : 0,08 $), au lieu du repli IA à chaque run.
+  (30) / `ai_locate_retries` (1) : recherche IA de l'API — quelques centimes
+  (Pfizer : 0,08 $), deux fois au plus par entreprise, au lieu d'une lecture payée à chaque fois.
 - `collect.ai_fallback_enabled: false` : les pages non reconnues sont seulement
   signalées ; `--no-ai` désactive toute IA pour un run (recherche, repli et connecteur Indeed).
 - Restent dans le code, documentés près de leur usage : les seuils internes des
@@ -444,6 +463,7 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
 python3 job_alert_bot.py --dry-run                 # aucune écriture, affiche le message
 python3 job_alert_bot.py --dry-run --only "Acme"   # une entreprise (nom, n° ou URL)
 python3 job_alert_bot.py --dry-run --only indeed   # un site d'emploi : linkedin, indeed
+python3 job_alert_bot.py --no-ai                   # une nuit complète, sans aucune dépense
 python3 -m unittest discover -s . -t .             # tests (sans réseau)
 ```
 
@@ -452,23 +472,25 @@ python3 -m unittest discover -s . -t .             # tests (sans réseau)
 | Fichier | Rôle |
 |---|---|
 | `job_alert_bot.py` | Point d'entrée (cron) → `pipeline/daily.py` |
-| `pipeline/daily.py` | Run quotidien, mode `--listen` |
-| `pipeline/service.py` | Contrôler / ajouter une entreprise, découverte vérifiée |
-| `core/models.py` | Modèle `Job` partagé |
-| `pipeline/widen.py` | Élargissement automatique |
-| `core/company_store.py` | Liste d'entreprises (verrou de fichier) |
-| `core/leads_store.py` | Entreprises déjà écartées ou en attente (`data/leads.json`) |
-| `core/seen_jobs.py`, `core/config.py`, `core/claude_query.py` | Offres déjà vues, config, appel `claude -p` |
-| `discovery/ai_search.py` | Suggestions d'entreprises par recherche web |
+| `pipeline/daily.py` | Déroulement de la nuit, mode `--listen` |
+| `pipeline/service.py` | Contrôler / ajouter une entreprise, rythme de lecture, découverte vérifiée |
+| `pipeline/widen.py` | Nouvelles entreprises (élargissement automatique) |
+| `core/models.py`, `core/config.py` | Modèle `Job` partagé, configuration et valeurs par défaut |
+| `core/claude_query.py` | Appel `claude -p`, budgets |
+| `core/company_store.py` | Entreprises suivies (`data/companies.json`, verrou de fichier) |
+| `core/leads_store.py` | Entreprises écartées ou en attente (`data/leads.json`) |
+| `core/seen_jobs.py` | Offres déjà envoyées, doublons (`data/jobs_seen.csv`) |
 | `discovery/catalog.py` | Catalogue gratuit, tiré du banc d'essai |
+| `discovery/ai_search.py` | Recherche web de nouvelles entreprises, par l'IA |
 | `collect/ats/` | Détection d'API et connecteurs ATS |
-| `collect/tracker.py` | API en cache, redétection, source alternative, gestion des erreurs |
-| `collect/ai_locate.py` | Recherche IA ponctuelle de l'adresse de l'API (mémorisée) |
-| `collect/ai_fallback.py` | Repli IA quand aucune API n'est reconnue |
+| `collect/tracker.py`, `collect/quality.py` | API en cache, redétection, gestion des erreurs ; qualité d'une source |
+| `collect/ai_locate.py` | Recherche de l'API par l'IA (essais comptés) |
+| `collect/ai_fallback.py` | Lecture d'une page par l'IA |
 | `collect/ats/learned.py`, `collect/learn/capture.js` | Apprentissage de recettes d'API par navigateur |
 | `collect/jobsites/email_alerts.py` | LinkedIn et Indeed : alertes e-mail (IMAP) |
 | `collect/jobsites/indeed_connector.py` | Indeed : connecteur officiel, via `claude -p` |
-| `match/matcher.py` | Filtrage mots-clés / exclusions / lieu |
+| `match/matcher.py` | Tri : mots-clés, exclusions, lieu |
 | `telegram_bot/commands.py`, `telegram_bot/notify.py` | Commandes, envoi, récapitulatif |
+| `tests/` | Tests sans réseau ; `test_resume.py` simule des mois de nuits |
 | `benchmark/` | Banc d'essai : sites réels, script, référence |
 | `setup.sh` | Installation et cron |
