@@ -18,7 +18,9 @@ from discovery import discover_companies
 from match import convincing, filter_jobs, title_matches
 
 JOBSITES = SITES                   # sites d'emploi {clé: nom}, pour l'interface
-READ_AGAIN_DAYS = 7                # page lue par l'IA sans rien donner : lecture garantie une fois par semaine
+# Page lue par l'IA (payante) : (dernière nouvelle offre il y a moins de N jours, relue tous les M jours)
+READ_EVERY = ((7, 1), (15, 3))
+READ_RARELY = 7                    # aucune nouvelle offre depuis plus longtemps
 
 
 @dataclass
@@ -29,6 +31,8 @@ class Outcome:
     ai_cost: float = 0.0
     ai_located: bool = False       # API trouvée par la recherche IA ponctuelle
     postponed: bool = False        # lecture par l'IA reportée faute de budget
+    waiting: bool = False          # lue par l'IA, mais pas ce soir (voir reading_due)
+    n_new: int = 0                 # offres jamais envoyées, parmi les pertinentes
     kept: bool = False             # /add d'une entreprise trouvée par le bot : gardée définitivement
 
 
@@ -161,11 +165,16 @@ def worth_paying(company: dict, out: Outcome, cfg: dict) -> bool:
     return any(not j.location.strip() and title_matches(j, cfg) for j in out.result.jobs)
 
 
-def reading_first(company: dict, days: int) -> bool:
-    """La lecture payante de cette page passe-t-elle avant la recherche de nouvelles
-    entreprises ? Oui si elle a donné une offre pertinente depuis `days` jours, si elle
-    n'a jamais été lue, ou pas depuis une semaine. Sinon elle passe après."""
-    return _recent(company["stats"]["last_hit_at"], days) or not _recent(company.get("ai_read"), READ_AGAIN_DAYS)
+def reading_due(company: dict) -> bool:
+    """La page payante doit-elle être relue ce soir ? D'autant plus souvent que
+    l'entreprise a donné une NOUVELLE offre récemment (ou vient d'être ajoutée) : relire
+    chaque nuit une page qui ne change pas prive de budget la recherche d'accès gratuits."""
+    if not company.get("ai_read"):
+        return True
+    s = company["stats"]
+    last_new = s.get("last_new_at", s["last_hit_at"]) or company["added_at"]     # fiche ancienne : à défaut
+    every = next((every for days, every in READ_EVERY if _recent(last_new, days)), READ_RARELY)
+    return not _recent(company["ai_read"], every)
 
 
 def jobsite_refusal(url: str) -> str | None:
@@ -259,11 +268,19 @@ def api_label(outcome_or_type) -> str:
 
 def record(company: dict, out: Outcome):
     """Reporte le résultat d'un contrôle sur la fiche de l'entreprise."""
-    res, errors = out.result, company["stats"]["consecutive_errors"]
+    s = company["stats"]
+    if out.waiting:                # pas lue ce soir : le dernier bilan reste valable
+        company["ats"] = None
+        company.update({k: v for k, v in (("ai_locate", out.result.ai_locate), ("upgrade", out.result.upgrade)) if v})
+        return
+    s.setdefault("last_new_at", s["last_hit_at"])
+    res, errors = out.result, s["consecutive_errors"]
     store.record_check(company, res.status, res.error, len(res.jobs), len(out.relevant), res.board,
                        res.ai_locate, res.upgrade, res.ai_read)
     if out.postponed:
-        company["stats"]["consecutive_errors"] = errors      # pas une panne
+        s["consecutive_errors"] = errors      # pas une panne
+    if out.n_new:
+        s["last_new_at"] = date.today().isoformat()
 
 
 def remove_company(ref: str) -> dict | None:

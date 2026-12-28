@@ -57,7 +57,9 @@ def new_company(url: str, name: str | None = None, added_by: str = "config") -> 
             "consecutive_errors": 0,
             "jobs_total": 0,
             "jobs_relevant": 0,
-            "last_hit_at": None,
+            "last_hit_at": None,   # dernière offre pertinente vue, même déjà envoyée
+            "last_new_at": None,   # dernière NOUVELLE offre envoyée
+            "last_free_at": None,  # dernière fois où elle se lisait sans IA
         },
     }
 
@@ -173,6 +175,8 @@ def record_check(company: dict, status: str, error: str | None, jobs_total: int,
         if jobs_relevant:
             s["last_hit_at"] = date.today().isoformat()
     company["ats"] = ats
+    if ats:
+        s["last_free_at"] = date.today().isoformat()
     if ai_locate:
         company["ai_locate"] = ai_locate   # recherche IA de l'API : pas refaite avant l'échéance
     if upgrade:
@@ -184,10 +188,12 @@ def record_check(company: dict, status: str, error: str | None, jobs_total: int,
 def trial_over(company: dict, days: int) -> bool:
     """Entreprise ajoutée par le bot, sans accès gratuit et sans AUCUNE offre pertinente
     depuis `days` jours. Jamais concernées : celles de l'utilisateur, et celles qui se
-    lisent gratuitement (les surveiller ne coûte rien). Une panne ne prouve rien, sauf si
-    elle se répète aussi longtemps ; une lecture reportée ne compte pas."""
+    lisent gratuitement (les surveiller ne coûte rien) ou se lisaient encore ainsi depuis
+    moins longtemps. Une panne ne prouve rien, sauf si elle se répète aussi longtemps ;
+    une lecture reportée ne compte pas."""
     s = company["stats"]
     if company["added_by"] != AUTO or company["ats"] or (
             s["last_status"] == "error" and s["consecutive_errors"] < days):
         return False
-    return date.fromisoformat(s["last_hit_at"] or company["added_at"]) <= date.today() - timedelta(days=days)
+    last_sign = max(filter(None, (s["last_hit_at"], s.get("last_free_at"), company["added_at"])))
+    return date.fromisoformat(last_sign) <= date.today() - timedelta(days=days)

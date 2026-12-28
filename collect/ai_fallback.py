@@ -25,8 +25,8 @@ def build_prompt(name: str, url: str, cfg: dict) -> str:
         f'Pour chaque offre retenue, ajoute "score" (0-1 : 1 = correspond précisément aux '
         f"mots-clés ET au niveau ; inclure si ≥ {max(0.0, strictness - 0.15):.2f}). "
         f"N'invente AUCUNE offre. Réponds avec UNIQUEMENT un tableau JSON brut (pas de ```, "
-        f"pas de texte autour) d'objets {JOB_FIELDS}, {cfg['pipeline']['max_results_per_source']} offres "
-        f"maximum ; [] si rien de pertinent."
+        f"pas de texte autour) d'objets {JOB_FIELDS}, avec TOUTES les offres "
+        f"retenues ; [] si rien de pertinent."
     )
 
 

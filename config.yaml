@@ -100,9 +100,6 @@ match:                           # 3. adéquation avec le profil
 
 pipeline:                        # orchestration et notification Telegram
   max_workers: 8                 # entreprises contrôlées en parallèle
-  max_results_per_source: 5      # nouvelles offres notifiées par entreprise
-  max_results_per_jobsite: 10    # nouvelles offres notifiées par site (LinkedIn, Indeed)
-  max_results_per_run: 30        # nouvelles offres notifiées par run
   # Plafond de dépense IA du run entier : une fois atteint, les appels restants
   # sont reportés au lendemain. Protège aussi d'un futur modèle plus cher.
   # Ordre des dépenses : README, « Budget et élargissement ».

@@ -1,6 +1,7 @@
 """Envoi des messages Telegram et mise en forme du récapitulatif quotidien."""
 import os
 import re
+import time
 from datetime import datetime
 
 import requests
@@ -14,6 +15,7 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 MAX_MESSAGE_LENGTH = 4096
+SEND_ATTEMPTS = 5
 MAX_NAMES = 15           # noms d'entreprises cités au plus dans une ligne du récapitulatif
 
 
@@ -33,6 +35,9 @@ def mask(text: str) -> str:
 
 
 def _send(message: str):
+    """Envoie un message. Toutes les offres d'une nuit doivent partir, même en plusieurs
+    dizaines de messages : attend quand Telegram le demande (429), réessaie après une
+    panne passagère, et renvoie en texte brut un message dont la mise en forme est refusée."""
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     payload = {
         "chat_id": TELEGRAM_CHAT_ID,
@@ -40,12 +45,26 @@ def _send(message: str):
         "parse_mode": "Markdown",
         "disable_web_page_preview": True,
     }
+    for attempt in range(1, SEND_ATTEMPTS + 1):
+        try:
+            resp = requests.post(url, json=payload, timeout=10)
+            if resp.status_code == 400 and "parse_mode" in payload:
+                del payload["parse_mode"]
+                resp = requests.post(url, json=payload, timeout=10)
+            resp.raise_for_status()
+            return resp.json()
+        except requests.RequestException as e:
+            status = e.response.status_code if e.response is not None else None
+            if attempt == SEND_ATTEMPTS or (status and status != 429 and status < 500):
+                raise requests.RequestException(mask(str(e))) from None
+            time.sleep(_retry_after(e.response) if status == 429 else 3 * attempt)
+
+
+def _retry_after(resp) -> float:
     try:
-        resp = requests.post(url, json=payload, timeout=10)
-        resp.raise_for_status()
-    except requests.RequestException as e:
-        raise requests.RequestException(mask(str(e))) from None
-    return resp.json()
+        return min(60, float(resp.json()["parameters"]["retry_after"]) + 1)
+    except (ValueError, KeyError, TypeError):
+        return 10
 
 
 def send_telegram(message: str):
@@ -66,7 +85,12 @@ def send_telegram(message: str):
     if current:
         chunks.append(current)
 
-    return [_send(chunk) for chunk in chunks]
+    sent = []
+    for i, chunk in enumerate(chunks):
+        if i:
+            time.sleep(1)          # Telegram : environ un message par seconde et par conversation
+        sent.append(_send(chunk))
+    return sent
 
 
 def format_usage(usage: dict | None) -> list[str]:
@@ -82,11 +106,11 @@ def format_usage(usage: dict | None) -> list[str]:
 
 def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict | None = None,
                   sites: list = (), added: list[tuple[str, int, bool]] = (), expired: list[str] = (),
-                  later: int = 0, unreadable: int = 0) -> str:
+                  unreadable: int = 0, waiting: int = 0) -> str:
     """Message du run quotidien : nouvelles offres, entreprises et sites d'emploi vérifiés,
     entreprises ajoutées par le bot (nom, offres, lue par l'IA ?) ou retirées, problèmes.
-    `later` : offres gardées pour les prochains messages ; `unreadable` : entreprises
-    ajoutées par le bot et illisibles cette nuit (comptées, pas détaillées)."""
+    `unreadable` : entreprises ajoutées par le bot et illisibles cette nuit (comptées,
+    pas détaillées) ; `waiting` : entreprises payantes que l'IA relira un autre soir."""
     site_labels = {s.label for s in sites}
     date_str = datetime.now().strftime("%A %d %B %Y").capitalize()
     lines = [f"🧭 *Job Alert — {len(jobs)} nouvelle(s) offre(s)*", f"📅 {date_str}", ""]
@@ -99,9 +123,9 @@ def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict
             lines.append(f"{i}. [{escape_md(label, link=True)}]({j.url}){pct}{via}")
     else:
         lines.append("Aucune nouvelle offre aujourd'hui.")
-    if later:
-        lines.append(f"➕ {later} autre(s) offre(s), envoyée(s) les prochaines nuits")
     lines += ["", f"🔎 {n_companies} entreprise(s) vérifiée(s)" + (f", dont {unreadable} illisible(s) cette nuit" if unreadable else "")]
+    if waiting:
+        lines.append(f"💤 {waiting} payante(s) pas relue(s) cette nuit (peu de nouvelles offres)")
     for s in sites:
         if not s.errors or s.total:
             detail = s.note if s.note and not s.total else f"{s.total} offre(s), {len(s.relevant)} pertinente(s)"

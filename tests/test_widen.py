@@ -21,7 +21,7 @@ from discovery import catalog
 from match import in_zone
 from pipeline import daily, service, widen
 from pipeline.service import Outcome, SiteOutcome
-from telegram_bot import commands
+from telegram_bot import commands, notify
 from tests.fakes import FakeHttp
 
 
@@ -218,7 +218,6 @@ class Paid(Base):
         [live] = store.load_companies({})
         self.assertEqual((live["ai_read"], live["stats"]["last_hit_at"]), (date.today().isoformat(),) * 2)
         self.assertFalse(service.ai_locate.due(live, 30))             # recherche d'API pas repayée demain
-        self.assertTrue(service.reading_first(live, 30))              # relue chaque nuit, avant l'élargissement
         self.assertFalse(store.trial_over(live, 30))
 
     def test_paid_companies_are_limited_per_night(self):
@@ -345,17 +344,40 @@ class Rules(Base):
             service.record(c, service.read_by_ai(c, out, config()))
         self.assertIsNone(c["ats"])                              # toujours pas d'accès gratuit…
         self.assertFalse(store.trial_over(c, 30))                # … mais gardée
-        self.assertTrue(service.reading_first(c, 30))            # et lue avant l'élargissement
 
-    def test_reading_order(self):
-        def first(hit=None, read=None):
+    def test_reading_rhythm_follows_new_offers(self):
+        def due(read, new=None, added=100, **stats):
             c = store.new_company("https://x.com", "X")
-            c["stats"]["last_hit_at"], c["ai_read"] = hit and ago(hit), read and ago(read)
-            return service.reading_first(c, 30)
-        self.assertTrue(first())                                 # jamais lue
-        self.assertTrue(first(hit=10, read=1))                   # utile
-        self.assertTrue(first(read=8))                           # une lecture par semaine garantie
-        self.assertFalse(first(hit=40, read=2))
+            c["added_at"], c["ai_read"] = ago(added), None if read is None else ago(read)
+            c["stats"].update(last_new_at=new and ago(new), **stats)
+            return service.reading_due(c)
+        self.assertTrue(due(None))                               # jamais lue
+        self.assertTrue(due(1, new=6))                           # moins d'une semaine : chaque nuit
+        self.assertFalse(due(0, new=6))                          # déjà lue aujourd'hui
+        for new in (7, 14):                                      # 1 à 2 semaines : tous les 3 jours
+            self.assertEqual([due(r, new=new) for r in (1, 2, 3)], [False, False, True])
+        for new in (15, 90, None):                               # au-delà, ou jamais : une fois par semaine
+            self.assertEqual([due(r, new=new) for r in (3, 6, 7)], [False, False, True])
+        self.assertTrue(due(1, added=2))                         # vient d'être ajoutée
+        self.assertFalse(due(1, new=40, last_hit_at=ago(1)))     # toujours la même offre : pas une nouvelle
+
+    def test_company_from_before_the_rhythm(self):
+        c = store.new_company("https://x.com", "X")
+        c["added_at"], c["ai_read"], c["stats"]["last_hit_at"] = ago(90), ago(1), ago(1)
+        del c["stats"]["last_new_at"], c["stats"]["last_free_at"]
+        self.assertTrue(service.reading_due(c))
+        self.assertFalse(store.trial_over(c, 30))
+        service.record(c, Outcome(CheckResult(status="ok")))
+        self.assertEqual(c["stats"]["last_new_at"], ago(1))
+
+    def test_free_company_that_stops_being_free_gets_time(self):
+        c = store.new_company("https://x.com", "X", store.AUTO)
+        c["added_at"] = ago(200)
+        service.record(c, Outcome(CheckResult(status="ok", board={"type": "lever", "params": {}})))
+        service.record(c, Outcome(CheckResult(status="unsupported", needs_ai=True)))     # page refaite cette nuit
+        self.assertFalse(store.trial_over(c, 30))
+        c["stats"]["last_free_at"] = ago(31)
+        self.assertTrue(store.trial_over(c, 30))
 
     def test_zone(self):
         loc = {"countries": ["États-Unis"], "cities": ["Boston"]}
@@ -414,6 +436,41 @@ class Rules(Base):
         self.assertEqual(spent, [0.0, 1.0, 0.0])
 
 
+class Sending(unittest.TestCase):
+    """Des dizaines de messages d'affilée : aucun ne doit se perdre."""
+    @staticmethod
+    def response(status, body=None):
+        r = requests.Response()
+        r.status_code, r._content = status, json.dumps(body or {}).encode()
+        return r
+
+    def send(self, text, *responses):
+        with mock.patch.object(notify.requests, "post", side_effect=list(responses)) as post, \
+                mock.patch.object(notify.time, "sleep") as sleep:
+            notify.send_telegram(text)
+        return [c[1]["json"] for c in post.call_args_list], [c[0][0] for c in sleep.call_args_list]
+
+    def test_long_message_is_split_without_loss(self):
+        lines = [f"{i}. [Offre {i}](https://exemple.com/{'x' * 80}/{i})" for i in range(200)]
+        sent, _ = self.send("\n".join(lines), *[self.response(200) for _ in range(20)])
+        self.assertGreater(len(sent), 3)
+        self.assertEqual("\n".join(p["text"] for p in sent).split("\n"), lines)
+        self.assertTrue(all(len(p["text"]) <= 4096 for p in sent))
+
+    def test_waits_when_telegram_asks(self):
+        sent, slept = self.send("x", self.response(429, {"parameters": {"retry_after": 7}}), self.response(502), self.response(200))
+        self.assertEqual((len(sent), slept), (3, [8, 6]))
+
+    def test_refused_formatting_is_sent_as_plain_text(self):
+        sent, _ = self.send("a_b", self.response(400), self.response(200))
+        self.assertEqual(["parse_mode" in p for p in sent], [False, False])   # même dictionnaire, modifié
+        self.assertEqual(len(sent), 2)
+
+    def test_gives_up_on_a_real_refusal(self):
+        with self.assertRaises(requests.RequestException):
+            self.send("x", self.response(403))
+
+
 class NightlyRun(Base):
     """Le run complet : ordre des dépenses et message envoyé."""
     def run_daily(self, cfg, http, *args):
@@ -427,7 +484,8 @@ class NightlyRun(Base):
 
     def follow(self, name, added_by="telegram", hit=None, read=None, locate=None, added=0):
         c = store.new_company(f"https://{name.lower()}.com/c", name, added_by)
-        c["added_at"], c["stats"]["last_hit_at"] = ago(added), hit and ago(hit)
+        c["added_at"] = ago(added)
+        c["stats"].update(last_hit_at=hit and ago(hit), last_new_at=hit and ago(hit))
         if read:
             c["ai_read"] = ago(read)
         if locate:
@@ -436,7 +494,7 @@ class NightlyRun(Base):
 
     def test_order_of_spending(self):
         log = []
-        self.follow("Quiet", read=2, locate=3)
+        self.follow("Quiet", read=2, locate=3, added=60)
         self.follow("Useful", hit=1, read=1, locate=3)
         self.follow("Fresh")
         pages = {f"https://{n}.com/c": "<html/>" for n in ("quiet", "useful", "fresh")}
@@ -445,10 +503,10 @@ class NightlyRun(Base):
         with mock.patch("collect.ai_fallback.query",
                         side_effect=spend(0.2, lambda n, *a: log.append(f"lire {n}") or ([], 0.2, None))):
             self.run_daily(config(), FakeHttp(text=pages))
-        self.assertEqual(log, ["API Fresh", "lire Useful", "lire Fresh", "élargir", "lire Quiet"])
+        self.assertEqual(log, ["API Fresh", "lire Useful", "lire Fresh", "élargir"])   # Quiet : pas son tour
 
     def test_useful_company_read_before_widening_when_budget_is_short(self):
-        self.follow("Quiet", read=2, locate=3)
+        self.follow("Quiet", read=2, locate=3, added=60)
         self.follow("Useful", hit=1, read=1, locate=3)
         cfg = config()
         cfg["pipeline"]["max_budget_usd_run"] = 0.4
@@ -487,25 +545,53 @@ class NightlyRun(Base):
         self.assertEqual(self.names(), ["Mienne", "Acme"])
         self.assertEqual(self.statuses()["Muette"], "expired")
 
-    def test_own_offers_first_and_the_rest_comes_later(self):
+    def test_every_offer_is_sent_the_same_night_own_companies_first(self):
+        many = [("Data Engineer", "Paris")] * 60
         self.catalog = [row("Acme"), row("Bravo")]
         self.follow("Mienne")
-        pages = {**greenhouse("acme", GOOD), **greenhouse("bravo", GOOD)}
-        pages.update(greenhouse("mienne", ("Data Engineer", "Paris")))
-        cfg = config()
-        cfg["pipeline"]["max_results_per_run"] = 2
+        pages = {**greenhouse("acme", *many), **greenhouse("bravo", *many), **greenhouse("mienne", *many)}
+        cfg = build({"pipeline": {"max_results_per_run": 30, "max_results_per_source": 5}, "profile": config()["profile"],
+                     "location": config()["location"], "collect": {"learning_enabled": False}})      # anciens plafonds ignorés
         http = FakeHttp(json=pages, text={"https://mienne.com/c": '<a href="https://boards.greenhouse.io/mienne">x</a>'})
-        first, second = (self.run_daily(cfg, http, "--no-ai") for _ in range(2))
-        self.assertIn("1. [Data Engineer — Mienne", first)
-        self.assertIn("➕ 1 autre(s) offre(s)", first)
-        self.assertIn("Job Alert — 1 nouvelle(s)", second)
-        self.assertNotIn("➕", second)
+        msg = self.run_daily(cfg, http, "--no-ai")
+        self.assertIn("Job Alert — 180 nouvelle(s)", msg)
+        self.assertEqual(msg.count("https://g/"), 180)
+        self.assertIn("60. [Data Engineer — Mienne", msg)
+        self.assertIn("61. [Data Engineer — Acme", msg.replace("Bravo", "Acme"))
+        self.assertIn("Job Alert — 0 nouvelle(s)", self.run_daily(cfg, http, "--no-ai"))
 
     def test_unreadable_companies_of_the_bot_are_only_counted(self):
         self.follow("Cassee", added_by="auto")
         msg = self.run_daily(config(), FakeHttp(), "--no-ai")
         self.assertIn("1 entreprise(s) vérifiée(s), dont 1 illisible(s)", msg)
         self.assertNotIn("Cassee", msg)
+
+    def test_paid_company_is_read_less_often_when_it_gives_nothing_new(self):
+        self.follow("Payante")
+        http = FakeHttp(text={"https://payante.com/c": "<html/>"})
+        offer = Job("Data Engineer", "https://payante.com/1", location="Paris", score=0.9)
+        start, nights, sent = date.today(), [], []
+
+        class Day(date):
+            now = start
+
+            @classmethod
+            def today(cls):
+                return cls.now
+        with mock.patch("collect.ai_fallback.query", return_value=([offer], 0.1, None)) as query, \
+                mock.patch.object(store, "date", Day), mock.patch.object(service, "date", Day), \
+                mock.patch.object(service.ai_locate, "due", return_value=False):
+            for n in range(36):
+                Day.now, before = start + timedelta(days=n), query.call_count
+                msg = self.run_daily(config(auto=False), http)
+                nights += [n] if query.call_count > before else []
+                sent += [n] if "1. [Data Engineer" in msg else []
+                self.assertEqual("💤 1 payante(s)" in msg, query.call_count == before, n)
+                self.assertNotIn("⚠️", msg)
+        self.assertEqual(sent, [0])                              # la même offre n'est envoyée qu'une fois
+        self.assertEqual(nights, [0, 1, 2, 3, 4, 5, 6, 9, 12, 19, 26, 33])
+        [c] = store.load_companies({})
+        self.assertEqual((c["stats"]["last_status"], c["stats"]["jobs_relevant"]), ("ok", 1))    # /list : dernier bilan
 
     def test_dry_run_does_not_widen(self):
         self.catalog = [row("Acme")]

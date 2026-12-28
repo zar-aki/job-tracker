@@ -107,9 +107,6 @@ DEFAULTS: dict = {
     # Orchestration et notification
     "pipeline": {
         "max_workers": 8,              # entreprises contrôlées en parallèle
-        "max_results_per_source": 5,   # nouvelles offres notifiées par entreprise
-        "max_results_per_jobsite": 10, # nouvelles offres notifiées par site d'emploi (LinkedIn, Indeed)
-        "max_results_per_run": 30,     # nouvelles offres notifiées par run
         # Plafond de dépense IA du run entier : une fois atteint, les appels restants
         # sont reportés au lendemain (protège aussi d'un futur modèle plus cher)
         "max_budget_usd_run": 2.00,
@@ -129,8 +126,6 @@ DEFAULTS: dict = {
 
 # Ancien format `settings:` à plat → nouvel emplacement.
 LEGACY = {
-    "max_results_per_source": ("pipeline", "max_results_per_source"),
-    "max_results_per_run": ("pipeline", "max_results_per_run"),
     "max_workers": ("pipeline", "max_workers"),
     "claude_timeout_seconds": ("ai", "timeout_seconds"),
     "claude_model": ("ai", "model"),
@@ -145,6 +140,10 @@ LEGACY = {
     "discovery_max_new": ("discovery", "max_new"),
     "max_budget_usd_discovery": ("discovery", "max_budget_usd"),
 }
+
+# Anciens plafonds d'envoi : toutes les nouvelles offres retenues partent chaque nuit.
+# Acceptés sans effet, pour ne pas bloquer une configuration existante.
+REMOVED = ("max_results_per_source", "max_results_per_jobsite", "max_results_per_run")
 
 # Sections au contenu libre (pas de vérification clé par clé).
 _FREE = {"companies", "collect.max_jobs", "collect.network.slow_domains", "discovery.angles",
@@ -166,6 +165,10 @@ def build(raw: dict) -> dict:
     """Fichier brut → configuration complète et vérifiée."""
     raw = copy.deepcopy(raw or {})
     legacy = raw.pop("settings", None)
+    for section in (legacy, raw.get("pipeline")):
+        for key in REMOVED:
+            if isinstance(section, dict) and section.pop(key, None) is not None:
+                logging.warning(f"config.yaml : `{key}` n'a plus d'effet (toutes les offres retenues sont envoyées)")
     if legacy:
         logging.warning("config.yaml : la section `settings` est obsolète, voir README (Configuration)")
         for key, value in legacy.items():

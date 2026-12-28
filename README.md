@@ -55,16 +55,15 @@ Le message liste aussi les entreprises ajoutées ou retirées par le bot, et les
 
 ## Budget et élargissement (`pipeline/widen.py`)
 
-Lire une entreprise par son API est gratuit. Faire lire sa page par l'IA se paie chaque nuit,
+Lire une entreprise par son API est gratuit. Faire lire sa page par l'IA se paie à chaque lecture,
 alors que trouver son API ne se paie qu'une fois. Le budget du run
 (`pipeline.max_budget_usd_run`, 2 $) est donc dépensé dans cet ordre :
 
 1. recherche Indeed par son connecteur, si elle est activée (environ un centime) ;
 2. **recherche de l'API** des entreprises qui n'en ont pas (0,15 $ au plus par essai) ;
-3. lecture par l'IA des pages restées sans API et **utiles** : une offre pertinente depuis
-   30 jours, jamais lues, ou pas lues depuis une semaine (les tiennes avant celles du bot) ;
-4. **nouvelles entreprises**, avec ce qui reste ;
-5. lecture par l'IA des autres pages sans API.
+3. lecture par l'IA des pages restées sans API dont c'est le tour (tableau ci-dessous) : les
+   tiennes d'abord, puis celles qui ont déjà donné une offre, puis les plus anciennement lues ;
+4. **nouvelles entreprises**, avec ce qui reste.
 
 **Les entreprises gratuites sont toutes lues chaque nuit**, sans limite de nombre : celles de ta
 liste et celles que le bot ajoute lui-même, à commencer par un catalogue de 268 entreprises déjà
@@ -80,6 +79,15 @@ trouver l'accès de chacune), les suivantes non.
 - on cherche d'abord leur API : si elle est trouvée, elles deviennent gratuites ;
 - sinon l'IA lit leur page une fois (0,25 $ au plus) : elles n'entrent que si elle y trouve une
   offre pour toi, 5 par nuit au plus. Leur API est recherchée à nouveau tous les 30 jours ;
+- ensuite, elles sont relues d'autant plus souvent qu'elles donnent de **nouvelles** offres (les tiennes
+  aussi ; `--only <nom>` force la lecture) :
+
+  | Dernière nouvelle offre (ou ajout) | Lecture par l'IA |
+  |---|---|
+  | moins d'une semaine | chaque nuit |
+  | 1 à 2 semaines | tous les 3 jours |
+  | plus de 2 semaines | une fois par semaine |
+
 - ajoutée par le bot et sans **aucune** offre depuis 30 jours : retirée, et réessayée après 90 jours.
   Tant qu'elle donne des offres, elle reste, même si aucun accès gratuit n'est jamais trouvé.
 
@@ -87,9 +95,10 @@ Tes propres entreprises ne sont jamais retirées. `/remove` retire une entrepris
 n'est plus jamais reproposée ; `/add` avec son adresse la garde définitivement.
 
 Pour les entreprises ajoutées par le bot, seules comptent les offres dont le **titre** correspond et
-dont le **lieu** cite une de tes villes ou un de tes pays. Dans le message, tes entreprises passent
-d'abord, puis LinkedIn / Indeed, puis celles du bot ; au-delà de `pipeline.max_results_per_run`,
-les offres restantes arrivent les nuits suivantes.
+dont le **lieu** cite une de tes villes ou un de tes pays.
+
+**Toutes** les nouvelles offres retenues sont envoyées la nuit même, sans limite de nombre, en
+plusieurs messages s'il le faut : tes entreprises d'abord, puis LinkedIn / Indeed, puis celles du bot.
 
 `discovery.auto: false` désactive tout l'élargissement. `--no-ai` se limite aux entreprises
 gratuites ; `--dry-run` et `--only` n'élargissent pas.
@@ -197,7 +206,6 @@ par run ; au-delà, elles tournent d'un jour à l'autre. Avec plusieurs pays, pr
 - **Doublons** : une offre est aussi reconnue par son contenu (titre, entreprise, lieu, pendant
   60 jours), car le lien Indeed change à chaque recherche et la même offre arrive par plusieurs
   sources. À offre égale, le lien de la page carrières l'emporte.
-- Au plus `pipeline.max_results_per_jobsite` nouvelles offres par site et par run ; le reste suit au prochain.
 
 ## Détection de l'API (`collect/ats/`)
 
@@ -388,7 +396,7 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
 | `collect.email_alerts` | LinkedIn et Indeed | `imap_host`, `imap_port`, `folder`, `lookback_days`, `max_messages`, `trust_location`, `senders` (expéditeurs lus, par site) |
 | `collect.indeed_connector` | Indeed | `enabled`, `country`, `locations`, `max_searches`, `max_age_days`, `trust_location`, `budget_usd` |
 | `match` | 3. adéquation | `strictness`, `keep_unknown_location` |
-| `pipeline` | orchestration, notification | `max_workers`, `max_results_per_source`, `max_results_per_jobsite`, `max_results_per_run`, `max_budget_usd_run` (plafond IA du run, ou du jour avec `--listen` : au-delà, appels reportés au lendemain) |
+| `pipeline` | orchestration, notification | `max_workers`, `max_budget_usd_run` (plafond IA du run, ou du jour avec `--listen` : au-delà, appels reportés au lendemain) |
 | `ai` | appel `claude -p` | `claude_bin`, `timeout_seconds`, `model` / `fallback_model` (alias `haiku` / `sonnet` : dernière version de chaque gamme ; le modèle réel et le coût du run sont affichés dans Telegram), `effort` (`low`, `medium`, `high`) |
 | `.env` | Telegram, alertes e-mail | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `MAIL_USER`, `MAIL_APP_PASSWORD` (secrets, non versionnés) |
 

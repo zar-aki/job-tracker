@@ -100,19 +100,20 @@ def main():
             if out.ai_located:
                 logging.info(f"{c['name']}: API trouvée par l'IA (une fois), coût ${out.ai_cost:.3f}")
 
-    def read(to_read, tell_if_postponed):
-        for c in to_read:
-            out = service.read_by_ai(c, outcomes[c["url"]], cfg)
-            if out.postponed and tell_if_postponed:
-                claude_query.postpone(c["name"])
-            logging.info(f"{c['name']}: repli IA, " + (out.result.error if out.postponed else f"coût ${out.ai_cost:.3f}"))
-    to_read = [c for c in companies if allow_ai and service.needs_reading(outcomes[c["url"]], cfg)
-               and service.worth_paying(c, outcomes[c["url"]], cfg)]
-    first = [c for c in to_read if args.only or service.reading_first(c, cfg["discovery"]["trial_days"])]
+    paid = [c for c in companies if allow_ai and service.needs_reading(outcomes[c["url"]], cfg)
+            and service.worth_paying(c, outcomes[c["url"]], cfg)]
+    for c in paid:                     # chacune à son rythme, selon les offres qu'elle donne
+        outcomes[c["url"]].waiting = not args.only and not service.reading_due(c)
     # si le budget ne suffit pas à toutes : celles de l'utilisateur d'abord, puis celles qui
     # ont déjà donné des offres, puis les plus anciennement lues (chacune son tour)
-    first.sort(key=lambda c: (c["added_by"] == store.AUTO, not c["stats"]["last_hit_at"], c.get("ai_read") or ""))
-    read(first, True)
+    paid.sort(key=lambda c: (c["added_by"] == store.AUTO, not c["stats"]["last_hit_at"], c.get("ai_read") or ""))
+    for c in paid:
+        if outcomes[c["url"]].waiting:
+            continue
+        out = service.read_by_ai(c, outcomes[c["url"]], cfg)
+        if out.postponed:
+            claude_query.postpone(c["name"])
+        logging.info(f"{c['name']}: repli IA, " + (out.result.error if out.postponed else f"coût ${out.ai_cost:.3f}"))
 
     added, wide_error = [], None
     if not args.only and not args.dry_run:      # --dry-run n'enregistre rien : tout serait à refaire
@@ -124,16 +125,19 @@ def main():
         except Exception as e:
             logging.exception("élargissement interrompu")
             wide_error = str(e)
-    read([c for c in to_read if c not in first], False)     # au moins lues une fois par semaine : voir reading_first
     outcomes.update({c["url"]: out for c, out in added})
     companies = companies + [c for c, _ in added]
 
     seen = load_seen()
     mine, from_sites, from_auto, problems = [], [], [], []
-    n_fresh = unreadable = 0
+    unreadable = waiting = 0
     for c in companies:
         out = outcomes[c["url"]]
         res = out.result
+        if out.waiting:
+            waiting += 1
+            logging.info(f"{c['name']}: payante, pas relue ce soir (dernière lecture : {c['ai_read']})")
+            continue
         fresh = []
         for j in out.relevant:
             j.source = c["name"]
@@ -141,9 +145,9 @@ def main():
                 seen.add(j)
                 fresh.append(j)
         auto = c["added_by"] == store.AUTO
+        out.n_new = len(fresh)
         fresh.sort(key=lambda j: -j.score)
-        (from_auto if auto else mine).extend(fresh[: p["max_results_per_source"]])
-        n_fresh += len(fresh)
+        (from_auto if auto else mine).extend(fresh)
         logging.info(f"{c['name']}: {res.status}, {len(res.jobs)} offre(s), "
                      f"{len(out.relevant)} pertinente(s), {len(fresh)} nouvelle(s)"
                      + (f" ({res.error})" if res.error else ""))
@@ -162,22 +166,21 @@ def main():
             if not seen.known(j, jobsite=True):
                 seen.add(j, jobsite=True)
                 fresh.append(j)
-        from_sites += fresh[: p["max_results_per_jobsite"]]
-        n_fresh += len(fresh)
+        from_sites += fresh
         logging.info(f"{s.label}: {s.total} offre(s), {len(s.relevant)} pertinente(s), {len(fresh)} nouvelle(s)")
         problems += [f"{s.label} ({e})" for e in s.errors]
 
-    # Les entreprises de l'utilisateur d'abord, puis ses sites d'emploi, puis celles du bot.
-    # Ce qui dépasse n'est pas noté comme vu : envoyé les nuits suivantes.
+    # Toutes les nouvelles offres retenues partent cette nuit : les entreprises de
+    # l'utilisateur d'abord, puis ses sites d'emploi, puis celles du bot.
     from_auto.sort(key=lambda j: -j.score)
-    new_jobs = (mine + from_sites + from_auto)[: p["max_results_per_run"]]
+    new_jobs = mine + from_sites + from_auto
     usage = claude_query.run_usage()
     logging.info(f"Coût IA du run : ${usage['spent']:.2f} ({', '.join(usage['models']) or 'aucun modèle'})"
                  + (f", reporté (plafond) : {', '.join(usage['skipped'])}" if usage["skipped"] else ""))
 
-    extra = {"later": n_fresh - len(new_jobs), "unreadable": unreadable}
     if args.dry_run:
-        print(format_digest(new_jobs, len(companies), problems, usage, sites, **extra))
+        print(format_digest(new_jobs, len(companies) - waiting, problems, usage, sites, unreadable=unreadable,
+                            waiting=waiting))
         return
 
     def apply(all_companies):  # relecture sous verrou : /add concurrents préservés
@@ -196,9 +199,9 @@ def main():
     for c in expired:
         logging.info(f"{c['name']}: essai terminé sans aucune offre, retirée")
         leads.remember(c["name"], c["url"], leads.EXPIRED)
-    send_telegram(format_digest(new_jobs, len(companies), problems, usage, sites,
+    send_telegram(format_digest(new_jobs, len(companies) - waiting, problems, usage, sites,
                                 [(c["name"], len(out.relevant), out.ai_used) for c, out in added],
-                                [c["name"] for c in expired], **extra))
+                                [c["name"] for c in expired], unreadable, waiting))
     if new_jobs:
         append_jobs(new_jobs)
 
