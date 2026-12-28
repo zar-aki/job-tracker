@@ -141,7 +141,8 @@ pas savoir si l'une a été retirée : l'offre identique n'est alors renvoyée q
 
 Mesuré sur le catalogue entier (247 entreprises), sans IA : 7 à 14 minutes par nuit selon le nombre
 d'échecs à réessayer (20 la première), moins d'une minute de calcul, car le bot attend surtout les
-sites, et environ 520 Mo de mémoire au plus fort. Quelques sites renvoient toutes leurs offres d'un
+sites, 3 700 requêtes (700 Mo de pages, moins une fois compressées) et environ 550 Mo de mémoire au
+plus fort. Quelques sites renvoient toutes leurs offres d'un
 coup (43 Mo pour SpaceX) : sur une petite machine, `pipeline.max_workers: 2` réduit la mémoire d'un
 quart environ, mais allonge la lecture.
 
