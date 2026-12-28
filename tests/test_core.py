@@ -350,7 +350,7 @@ class Config(unittest.TestCase):
     def test_defaults_and_sections(self):
         c = build({"match": {"strictness": 0.8}})
         self.assertEqual(c["match"], {"strictness": 0.8, "keep_unknown_location": True})
-        self.assertEqual(c["pipeline"]["max_workers"], 8)
+        self.assertEqual(c["pipeline"]["max_workers"], 2)
         self.assertEqual(c["collect"]["network"]["slow_domains"]["myworkdayjobs.com"], 2.0)
 
     def test_errors_are_reported(self):

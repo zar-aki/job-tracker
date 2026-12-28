@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import collect
 from collect.ats import Http
-from core import claude_query
+from core import claude_query, memory
 from core import company_store as store
 from core import leads_store as leads
 from core.config import load_config
@@ -39,6 +39,7 @@ def parse_args():
 
 
 def main():
+    memory.limit()
     args = parse_args()
     cfg = load_config()
     p = cfg["pipeline"]
@@ -81,6 +82,7 @@ def main():
         futures = {c["url"]: pool.submit(service.evaluate, c, cfg, http, False, False) for c in companies}
         for c in companies:
             outcomes[c["url"]] = futures[c["url"]].result()
+    memory.release()                   # place au navigateur et à claude
 
     sites = service.check_jobsites(cfg, allow_ai, only_site) if only_site or not args.only else []
 

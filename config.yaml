@@ -101,7 +101,9 @@ match:                           # 3. adéquation avec le profil
   keep_unknown_location: true    # offre sans lieu : gardée (true) ou écartée (false)
 
 pipeline:                        # orchestration et notification Telegram
-  max_workers: 8                 # entreprises contrôlées en parallèle
+  max_workers: 2                 # sites consultés à la fois : 2 pour une petite machine (1 Go),
+                                 # jusqu'à 8 avec 2 Go ou plus (plus rapide, plus de mémoire).
+                                 # Toutes les entreprises sont lues dans tous les cas.
   # Offre retirée du site de l'entreprise depuis ce nombre de jours, puis publiée à
   # l'identique (titre, lieu) avec un autre lien : nouveau poste, envoyé.
   # Moins longtemps : même offre dont le lien a changé, pas renvoyée. null = jamais renvoyée.

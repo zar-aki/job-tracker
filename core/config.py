@@ -107,7 +107,7 @@ DEFAULTS: dict = {
     },
     # Orchestration et notification
     "pipeline": {
-        "max_workers": 8,              # entreprises contrôlées en parallèle
+        "max_workers": 2,              # sites consultés à la fois (petite machine ; jusqu'à 8 si 2 Go ou plus)
         # Offre retirée du site de l'entreprise depuis ce nombre de jours, puis publiée à
         # l'identique (titre, lieu) avec un autre lien : nouveau poste, envoyé.
         # Moins longtemps : même offre dont le lien a changé. null = jamais renvoyée.

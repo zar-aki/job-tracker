@@ -131,20 +131,29 @@ pas savoir si l'une a été retirée : l'offre identique n'est alors renvoyée q
 
 ### Ressources
 
+Les réglages par défaut visent une **petite machine** (1 Go de mémoire).
+
 | Ressource | Limite |
 |---|---|
 | Crédits IA | deux budgets par nuit (ci-dessus) ; chaque appel a aussi son propre plafond ; un appel à la fois, 4 minutes au plus (`ai.timeout_seconds`) |
-| Processeur, mémoire | 8 entreprises gratuites lues en parallèle (`pipeline.max_workers`) ; navigateur et IA l'un après l'autre, jamais en parallèle |
+| Processeur, mémoire | 2 sites d'entreprises consultés à la fois (`pipeline.max_workers`), jusqu'à ce que toutes soient lues ; navigateur et IA l'un après l'autre, jamais en parallèle ; mémoire rendue au système avant de les lancer (`core/memory.py`) |
 | Réseau | une seule requête à la fois par site, avec une pause de 0,3 s (2 s pour Workday) ; abandon après 40 s ; un essai de plus en cas d'erreur (`collect.network`) |
 | Volume lu | nombre de pages et d'offres plafonné par source (`collect.max_jobs`) ; 60 fiches ouvertes au plus par sitemap |
 | Disque | quelques fichiers dans `data/` ; `logs/job_alert.log` n'est pas purgé automatiquement |
 
-Mesuré sur le catalogue entier (247 entreprises), sans IA : 7 à 14 minutes par nuit selon le nombre
-d'échecs à réessayer (20 la première), moins d'une minute de calcul, car le bot attend surtout les
-sites, 3 700 requêtes (700 Mo de pages, moins une fois compressées) et environ 550 Mo de mémoire au
-plus fort. Quelques sites renvoient toutes leurs offres d'un
-coup (43 Mo pour SpaceX) : sur une petite machine, `pipeline.max_workers: 2` réduit la mémoire d'un
-quart environ, mais allonge la lecture.
+Le bot attend surtout la réponse des sites : moins d'une minute de calcul par nuit, pour 3 700 requêtes
+et 700 Mo de pages (moins une fois compressées) sur le catalogue entier (247 entreprises), sans IA.
+
+`pipeline.max_workers` arbitre entre mémoire et durée. Toutes les entreprises sont lues dans tous les cas :
+
+| Sites à la fois | Mémoire au plus fort (45 entreprises) | Durée d'une nuit |
+|---|---|---|
+| 2 (défaut) | 240 Mo | plus longue |
+| 8 (2 Go de mémoire ou plus) | 380 Mo | 7 à 14 minutes (20 la première nuit) |
+
+Le navigateur (facultatif, voir « Apprentissage par navigateur ») demande environ 450 Mo de plus pendant
+30 à 120 secondes, une fois par page à apprendre. Si la machine a moins de 1 Go :
+`collect.learning_enabled: false`.
 
 ## Ajouter des entreprises
 
@@ -439,7 +448,7 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
 | `collect.email_alerts` | LinkedIn et Indeed | `imap_host`, `imap_port`, `folder`, `lookback_days`, `max_messages`, `trust_location`, `senders` (expéditeurs lus, par site) |
 | `collect.indeed_connector` | Indeed | `enabled`, `country`, `locations`, `max_searches`, `max_age_days`, `trust_location`, `budget_usd` |
 | `match` | 3. adéquation | `strictness`, `keep_unknown_location` |
-| `pipeline` | orchestration, notification | `max_workers` (entreprises lues en parallèle), `repost_days` (doublons), `budget_collect_usd` et `budget_discovery_usd` (budgets IA de la nuit, ou du jour avec `--listen`) |
+| `pipeline` | orchestration, notification | `max_workers` (sites consultés à la fois), `repost_days` (doublons), `budget_collect_usd` et `budget_discovery_usd` (budgets IA de la nuit, ou du jour avec `--listen`) |
 | `ai` | appel `claude -p` | `claude_bin`, `timeout_seconds`, `model` / `fallback_model` (alias `haiku` / `sonnet` : dernière version de chaque gamme ; le modèle réel et le coût du run sont affichés dans Telegram), `effort` (`low`, `medium`, `high`) |
 | `.env` | Telegram, alertes e-mail | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `MAIL_USER`, `MAIL_APP_PASSWORD` (secrets, non versionnés) |
 
@@ -477,7 +486,7 @@ python3 -m unittest discover -s . -t .             # tests (sans réseau)
 | `pipeline/service.py` | Contrôler / ajouter une entreprise, rythme de lecture, découverte vérifiée |
 | `pipeline/widen.py` | Nouvelles entreprises (élargissement automatique) |
 | `core/models.py`, `core/config.py` | Modèle `Job` partagé, configuration et valeurs par défaut |
-| `core/claude_query.py` | Appel `claude -p`, budgets |
+| `core/claude_query.py`, `core/memory.py` | Appel `claude -p`, budgets ; mémoire du processus |
 | `core/company_store.py` | Entreprises suivies (`data/companies.json`, verrou de fichier) |
 | `core/leads_store.py` | Entreprises écartées ou en attente (`data/leads.json`) |
 | `core/seen_jobs.py` | Offres déjà envoyées, doublons (`data/jobs_seen.csv`) |

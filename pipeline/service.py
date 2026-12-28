@@ -124,6 +124,8 @@ def evaluate(company: dict, cfg: dict, http: Http, allow_ai: bool = True,
             if not searched and not quality.satisfactory(best_ats, res.jobs):
                 res.upgrade = None
     out = Outcome(res, judge(company, res, cfg), ai_cost=cost, ai_located=located)
+    for j in res.jobs:                       # texte complet : ne sert qu'à juger l'offre
+        j.description = ""
     if needs_reading(out, cfg) and (allow_ai if allow_reading is None else allow_reading):
         return read_by_ai(company, out, cfg)
     return out

@@ -28,7 +28,7 @@ from collect import ai_fallback, ai_locate, ats, jobsites
 from collect.ats import Http
 from collect.ats.identity import same_name
 from collect.tracker import CheckResult
-from core import claude_query
+from core import claude_query, memory
 from core import company_store as store
 from core import leads_store as leads
 from discovery import catalog, discover_companies
@@ -182,6 +182,7 @@ class _Widener:
                     self.remember(cand, leads.ERROR)
                 else:
                     to_locate.append(cand)
+        memory.release()                        # place à claude
         order = [c.name for c in cands]         # pistes en attente et employeurs vus d'abord
         for cand in sorted(to_locate, key=lambda c: order.index(c.name)):
             self.locate(cand)
