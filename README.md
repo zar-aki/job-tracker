@@ -40,10 +40,10 @@ Schéma de l'ordre des tentatives et de leur coût : [`docs/strategie_recuperati
    - API déjà identifiée → on l'interroge ; sinon **détection** (voir plus bas) ;
    - source absente ou **médiocre** (sitemap, liste HTML, JSON du site sans lieu ;
      voir `collect/quality.py`) → recherche d'une meilleure source, au plus une fois
-     tous les 30 jours : **recherche IA de l'API** (palier A, quelques centimes une
-     fois, mémorisée), puis apprentissage par navigateur (palier B, gratuit) ; la
+     tous les 30 jours : **recherche IA de l'API** (palier A, quelques centimes, mémorisée ;
+     deux essais en tout), puis apprentissage par navigateur (palier B, gratuit) ; la
      meilleure source est gardée ;
-   - toujours aucune offre → repli IA (lecture de la page à chaque run, plafonné), si activé.
+   - toujours aucune offre → repli IA (lecture de la page, plus ou moins souvent, plafonnée), si activé.
    L'ordre suit la **qualité d'abord, le coût ensuite**.
 3. **LinkedIn et Indeed**, si activés (`collect.jobsites`) : lit les alertes e-mail reçues et interroge le
    connecteur Indeed (voir plus bas).
@@ -59,21 +59,26 @@ Lire une entreprise par son API est gratuit. Faire lire sa page par l'IA se paie
 alors que trouver son API ne se paie qu'une fois. Chaque nuit dispose de **deux budgets séparés**
 (ce qui reste de l'un ne passe pas à l'autre) :
 
-**`pipeline.budget_collect_usd` (1 $) : les entreprises suivies**, dans cet ordre :
+**`pipeline.budget_collect_usd` (2 $) : les entreprises suivies**, dans cet ordre :
 
 1. recherche Indeed par son connecteur, si elle est activée (environ un centime) ;
 2. **recherche de l'API** des entreprises qui n'en ont pas (0,15 $ au plus par essai). Rien trouvé :
-   nouvel essai payant après 30 jours (`collect.ai_locate_retry_days`) ; entre-temps, le bot
-   continue de chercher sans IA chaque nuit ;
+   nouvel essai après `collect.ai_locate_retry_days` (30 jours), `collect.ai_locate_retries` fois
+   (1), puis abandon. Le bot continue de chercher sans IA chaque nuit, et l'IA de lire la page ;
 3. lecture par l'IA (0,25 $ au plus) des pages restées sans API dont c'est le tour (tableau
    ci-dessous) : celles reportées une nuit précédente, puis les tiennes, puis celles qui ont déjà
    donné une offre, puis les plus anciennement lues.
 
-**`pipeline.budget_discovery_usd` (1 $) : les nouvelles entreprises.** Les trouver, chercher leur API,
+**`pipeline.budget_discovery_usd` (2 $) : les nouvelles entreprises.** Les trouver, chercher leur API,
 lire leur page une première fois. Une fois ajoutées, elles relèvent du premier budget.
 
-Budget atteint : le travail restant est noté et reprend la nuit suivante avec un budget neuf, sans
-repayer ce qui a déjà été fait. 0 = aucune dépense, `null` = pas de limite. Le message indique ce que
+Budget atteint : le travail restant est noté et reprend la nuit suivante avec un budget neuf, en
+commençant par le plus ancien et sans repayer ce qui a déjà été fait (vérifié sur 100 nuits simulées :
+`tests/test_resume.py`). Il en va de même si le run est interrompu ou si Telegram est en panne : les
+offres non envoyées repartent la nuit suivante. Pour les nouvelles entreprises, les pages déjà en
+attente de lecture passent d'abord, dans la limite de la moitié du budget.
+La notation des offres ne coûte rien : elle est faite sans IA (`match/`), sauf pour les pages lues
+par l'IA, qui les note dans le même appel. 0 = aucune dépense, `null` = pas de limite. Le message indique ce que
 chaque budget a dépensé.
 
 **Les entreprises gratuites sont toutes lues chaque nuit**, sans limite de nombre : celles de ta
@@ -91,7 +96,7 @@ les robots.
   d'en identifier (4 avec 1 $, 11 avec 2 $, aucun sous 0,45 $) ;
 - on cherche d'abord leur API : si elle est trouvée, elles deviennent gratuites ;
 - sinon l'IA lit leur page une fois (0,25 $ au plus) : elles n'entrent que si elle y trouve une
-  offre pour toi, 5 par nuit au plus. Leur API est recherchée à nouveau tous les 30 jours ;
+  offre pour toi, 5 par nuit au plus. Leur API est recherchée à nouveau une fois, 30 jours plus tard ;
 - ensuite, elles sont relues d'autant plus souvent qu'elles donnent de **nouvelles** offres (les tiennes
   aussi ; `--only <nom>` force la lecture) :
 
@@ -404,7 +409,7 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
 | `profile`, `location` | match, discovery, repli IA | mots-clés, exclusions, niveau, pays, villes, `remote_ok` |
 | `companies` | — | liste de départ (copiée dans `data/companies.json` au 1er run) |
 | `discovery` | 1. découverte | `auto`, `tries_per_run`, `max_added_per_run`, `trial_days`, `retry_days` (élargissement automatique) ; `max_new` (`/discover`), `max_budget_usd`, `angles` (angle de recherche du jour, en rotation) |
-| `collect` | 2. récupération | `learning_enabled`, `ai_locate_enabled`, `ai_locate_budget_usd`, `ai_locate_retry_days`, `ai_fallback_enabled`, `ai_fallback_budget_usd` ; `network` (délai, essais, pause entre requêtes, `slow_domains`) ; `learning.capture_timeout_seconds` ; `max_jobs` (plafond d'offres par ATS, ex. `{workday: 200}`) |
+| `collect` | 2. récupération | `learning_enabled`, `ai_locate_enabled`, `ai_locate_budget_usd`, `ai_locate_retry_days`, `ai_locate_retries`, `ai_fallback_enabled`, `ai_fallback_budget_usd` ; `network` (délai, essais, pause entre requêtes, `slow_domains`) ; `learning.capture_timeout_seconds` ; `max_jobs` (plafond d'offres par ATS, ex. `{workday: 200}`) |
 | `collect.jobsites` | LinkedIn et Indeed | `linkedin`, `indeed` : `true` pour activer le site (défaut : `false`) |
 | `collect.email_alerts` | LinkedIn et Indeed | `imap_host`, `imap_port`, `folder`, `lookback_days`, `max_messages`, `trust_location`, `senders` (expéditeurs lus, par site) |
 | `collect.indeed_connector` | Indeed | `enabled`, `country`, `locations`, `max_searches`, `max_age_days`, `trust_location`, `budget_usd` |
@@ -419,7 +424,7 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
   1 = phrase exacte, 0,6 (défaut) ≈ 2 mots sur 3, 0 = tout passe. À 0,6, une offre dont seule la
   description cite un mot-clé passe aussi ; 0,65 ne garde que les titres.
 - `collect.ai_locate_enabled` / `ai_locate_budget_usd` (0,15 $) / `ai_locate_retry_days`
-  (30) : recherche IA ponctuelle de l'API — quelques centimes une fois par
+  (30) / `ai_locate_retries` (1) : recherche IA ponctuelle de l'API — quelques centimes une fois par
   entreprise (Pfizer : 0,08 $), au lieu du repli IA à chaque run.
 - `collect.ai_fallback_enabled: false` : les pages non reconnues sont seulement
   signalées ; `--no-ai` désactive toute IA pour un run (recherche, repli et connecteur Indeed).

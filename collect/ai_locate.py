@@ -47,27 +47,38 @@ def build_prompt(name: str, url: Optional[str]) -> str:
     )
 
 
-def due(company: dict, retry_days: int) -> bool:
-    """Pas de recherche récente : jamais essayée, ou dernier essai plus vieux que
-    `retry_days` (rien trouvé, ou adresse trouvée qui a cessé de répondre).
-    Une adresse inventée ne coûte donc pas un appel par jour."""
-    last = company.get("ai_locate")
+def _tries(last: dict) -> int:
+    """Essais sans résultat à la suite (fiche ancienne, sans compteur : un seul)."""
+    return last.get("tries", 0 if last.get("found") else 1)
+
+
+def due(company: dict, cfg: dict) -> bool:
+    """Faut-il (re)payer une recherche ? Jamais essayée : oui. Sans résultat : après
+    `ai_locate_retry_days`, `ai_locate_retries` fois, puis abandon (null = sans fin). Une
+    adresse trouvée qui cesse de répondre plus tard redonne droit à ces essais."""
+    c, last = cfg["collect"], company.get("ai_locate")
     if not last:
         return True
+    if c["ai_locate_retries"] is not None and _tries(last) > c["ai_locate_retries"]:
+        return False
     try:
-        return date.fromisoformat(last["date"]) <= date.today() - timedelta(days=retry_days)
+        return date.fromisoformat(last["date"]) <= date.today() - timedelta(days=c["ai_locate_retry_days"])
     except (KeyError, ValueError):
         return True
 
 
-def stamp(loc: Located) -> dict:
+def stamp(loc: Located, company: dict, kept: bool) -> dict:
+    """Trace de l'essai. `kept` : l'adresse trouvée sert désormais à lire l'entreprise
+    (trouvée mais pas meilleure que la source actuelle = essai sans résultat)."""
+    last = company.get("ai_locate")
     return {"date": date.today().isoformat(), "found": bool(loc.board),
+            "tries": 0 if kept else (_tries(last) if last else 0) + 1,
             "urls": loc.urls, **({"error": loc.error} if loc.error else {})}
 
 
 def locate(name: str, url: Optional[str], cfg: dict, http, queries=None) -> Located:
-    """`url` : page carrières si elle est connue. Un essai n'est refait qu'après
-    `ai_locate_retry_days` : il n'est lancé qu'avec tout son budget."""
+    """`url` : page carrières si elle est connue. Les essais étant comptés (voir `due`),
+    aucun n'est lancé sans tout son budget."""
     data, cost, err = ask_json(build_prompt(name, url), cfg["ai"], cfg["collect"]["ai_locate_budget_usd"],
                                label=name, whole=True)
     loc = Located(cost=cost, error=err, attempted=not err or cost > 0 or err == TIMED_OUT)

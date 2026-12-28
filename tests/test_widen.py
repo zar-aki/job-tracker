@@ -226,7 +226,7 @@ class Paid(Base):
         self.assertEqual((c["name"], c["ats"], out.ai_used, len(out.relevant)), ("Uno", None, True, 1))
         [live] = store.load_companies({})
         self.assertEqual((live["ai_read"], live["stats"]["last_hit_at"]), (date.today().isoformat(),) * 2)
-        self.assertFalse(service.ai_locate.due(live, 30))             # recherche d'API pas repayée demain
+        self.assertFalse(service.ai_locate.due(live, config()))             # recherche d'API pas repayée demain
         self.assertFalse(store.trial_over(live, 30))
 
     def test_paid_companies_are_limited_per_night(self):

@@ -1,5 +1,6 @@
 """Repli IA : pour une page carrières dont aucune API n'a pu être identifiée,
-`claude -p` (WebFetch) lit la page. Seul endroit du bot qui consomme du budget IA."""
+`claude -p` (WebFetch) lit la page et note les offres retenues, en un seul appel. (Les
+offres lues sans IA sont notées sans IA : match/matcher.py.)"""
 from __future__ import annotations
 
 from core.claude_query import ask

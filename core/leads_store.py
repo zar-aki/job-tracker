@@ -27,7 +27,7 @@ def _path() -> str:
 
 
 def load() -> list[dict]:
-    """[{name, url, status, date}]"""
+    """[{name, url, status, date, ai_locate?}]"""
     try:
         with open(_path()) as f:
             return json.load(f)["leads"]
@@ -35,13 +35,21 @@ def load() -> list[dict]:
         return []
 
 
-def remember(name: str, url: str | None, status: str):
-    """Note le dernier résultat pour cette entreprise (remplace le précédent)."""
+def remember(name: str, url: str | None, status: str, ai_locate: dict | None = None):
+    """Note le dernier résultat pour cette entreprise (remplace le précédent). La trace
+    des recherches payantes de son API (`ai_locate`) est conservée d'un résultat à l'autre."""
     with store.locked():
-        kept = [l for l in load() if l["name"].casefold() != name.casefold()]
-        kept.append({"name": name, "url": url, "status": status, "date": date.today().isoformat()})
+        leads = load()
+        at = next((i for i, l in enumerate(leads) if l["name"].casefold() == name.casefold()), None)
+        before = leads.pop(at) if at is not None else {}
+        ai_locate = ai_locate or before.get("ai_locate")
+        # une piste qui attend toujours garde sa place : première arrivée, première servie
+        still_waiting = status in (PENDING, TO_READ) and before.get("status") == status
+        leads.insert(at if still_waiting else len(leads),
+                     {"name": name, "url": url, "status": status, "date": date.today().isoformat(),
+                      **({"ai_locate": ai_locate} if ai_locate else {})})
         with open(_path() + ".tmp", "w") as f:
-            json.dump({"version": 1, "leads": kept}, f, ensure_ascii=False, indent=1)
+            json.dump({"version": 1, "leads": leads}, f, ensure_ascii=False, indent=1)
         os.replace(_path() + ".tmp", _path())
 
 

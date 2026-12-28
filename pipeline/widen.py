@@ -5,9 +5,10 @@ la surveiller ne coûte rien, et une offre peut paraître demain. Sinon, l'IA li
 et l'entreprise n'entre que si elle y trouve une offre pour le profil. Elle est relue au
 rythme de ses nouvelles offres (service.reading_due) et retirée après
 `discovery.trial_days` jours sans aucune offre (core/company_store.trial_over). Son API
-est recherchée à nouveau tous les `ai_locate_retry_days`.
+est recherchée à nouveau après `ai_locate_retry_days`, `ai_locate_retries` fois.
 
-Du gratuit vers le payant, dans la limite de `pipeline.budget_discovery_usd` :
+D'abord les pages en attente de lecture depuis une nuit précédente (moitié du budget au
+plus), puis du gratuit vers le payant, dans la limite de `pipeline.budget_discovery_usd` :
   1. catalogue entier (la première nuit surtout : ensuite, il est déjà suivi), pistes en
      attente et employeurs vus dans les alertes LinkedIn / Indeed : API cherchée sans IA ;
   2. pistes sans API reconnue : recherche IA de l'API (payée une fois) ;
@@ -65,6 +66,9 @@ def widen(cfg: dict, http: Http, companies: list[dict], sites: list[SiteOutcome]
 def _widen(cfg, http, companies, sites, allow_paid) -> Widening:
     w = _Widener(cfg, http, companies, allow_paid)
     if cfg["discovery"]["auto"]:
+        # Pages en attente depuis une nuit précédente : jusqu'à la moitié du budget. Sans cela,
+        # les recherches d'API de nouvelles pistes passeraient toujours avant elles.
+        w.read_waiting(reserve=claude_query.left() / 2)
         w.process(w.free_candidates(sites))
         w.read_waiting()
         w.process(w.web_search())
@@ -91,6 +95,8 @@ class _Widener:
         self.closed = leads.closed(self.memory, self.d["retry_days"])
         self.to_read = [Candidate(l["name"], l["url"], "en attente") for l in self.memory
                         if l["status"] == leads.TO_READ and not self.is_followed(l["name"], l["url"])]
+        # recherches payantes déjà faites, par nom : comptées d'un run à l'autre
+        self.searches = {l["name"].casefold(): l["ai_locate"] for l in self.memory if l.get("ai_locate")}
         self.checked: dict[str, tuple] = {}     # contrôles gratuits de ce soir, par page
         self.result = Widening()
 
@@ -197,8 +203,10 @@ class _Widener:
             return cand, None, Outcome(CheckResult(status="error", error=str(e)))
 
     def locate(self, cand: Candidate):
-        """Recherche IA de l'API, si le budget la couvre ; sinon la piste attend."""
-        if not self.can_locate:
+        """Recherche IA de l'API, si le budget la couvre ; sinon la piste attend. Nombre
+        d'essais épuisé : reste la lecture par l'IA."""
+        done = {"ai_locate": self.searches.get(cand.name.casefold())}
+        if not self.can_locate or not ai_locate.due(done, self.cfg):
             return self.wait_for_reading(cand)
         if not self.paid or not claude_query.can_afford(self.locate_budget):
             return self.remember(cand, leads.PENDING)
@@ -207,6 +215,7 @@ class _Widener:
             self.paid = False
             self.result.error = loc.error
             return self.remember(cand, leads.PENDING)
+        self.searches[cand.name.casefold()] = ai_locate.stamp(loc, done, kept=bool(loc.board))
         if not loc.board:
             # à défaut de page carrières connue, celle que l'IA a trouvée chez un ATS non reconnu
             page = cand.url or next((u for u in loc.urls if not jobsites.site_of(u)), None)
@@ -215,7 +224,8 @@ class _Widener:
         if not loc.jobs:                        # API trouvée, momentanément indisponible
             return self.remember(found, leads.ERROR)
         company = store.new_company(loc.url, cand.name, store.AUTO)
-        res = CheckResult(jobs=loc.jobs, board=loc.board.to_dict(), ai_locate=ai_locate.stamp(loc))
+        res = CheckResult(jobs=loc.jobs, board=loc.board.to_dict(),
+                          ai_locate=self.searches[cand.name.casefold()])
         self.add(found, company, Outcome(res, service.judge(company, res, self.cfg), ai_cost=loc.cost, ai_located=True))
 
     def wait_for_reading(self, cand: Candidate):
@@ -224,11 +234,12 @@ class _Widener:
         self.remember(cand, leads.TO_READ)      # recherche d'API déjà payée : on reprendra ici
         self.to_read.append(cand)
 
-    def read_waiting(self):
-        """Pages sans accès direct : lues par l'IA tant que le budget le permet. Les
-        autres restent en attente pour un prochain run."""
+    def read_waiting(self, reserve: float = 0.0):
+        """Pages sans accès direct : lues par l'IA tant que le budget le permet, en en
+        laissant `reserve`. Les autres restent en attente pour un prochain run."""
         budget = self.cfg["collect"]["ai_fallback_budget_usd"]
-        while self.can_read and self.to_read and self.paid and not self.full() and claude_query.can_afford(budget):
+        while self.can_read and self.to_read and self.paid and not self.full() and claude_query.can_afford(budget) \
+                and (not reserve or claude_query.left() - budget >= reserve):
             self.read(self.to_read.pop(0))
 
     def read(self, cand: Candidate):
@@ -237,7 +248,8 @@ class _Widener:
             return self.add(cand, company, out)
         if not company or not out.result.needs_ai:
             return self.remember(cand, leads.NO_API)        # page qui refuse les robots : pas de lecture
-        company["ai_locate"] = {"date": date.today().isoformat(), "found": False, "urls": []}
+        company["ai_locate"] = self.searches.get(cand.name.casefold()) or {
+            "date": date.today().isoformat(), "found": False, "tries": 1, "urls": []}
         out = service.read_by_ai(company, out, self.cfg)
         if out.result.status == "error":
             if out.result.ai_read or out.result.error == ai_fallback.TIMED_OUT:
@@ -265,4 +277,4 @@ class _Widener:
 
     def remember(self, cand: Candidate, status: str):
         self.closed.append({"name": cand.name, "url": cand.url, "status": status})     # pas deux fois ce soir
-        leads.remember(cand.name, cand.url, status)
+        leads.remember(cand.name, cand.url, status, self.searches.get(cand.name.casefold()))

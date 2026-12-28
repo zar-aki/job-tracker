@@ -75,7 +75,7 @@ def purse(name: str):
 def run_usage() -> dict:
     """{"spent": USD au total, "budgets": {nom: (dépensé, plafond)}, "models": [IDs exacts,
     le plus coûteux en premier], "skipped": [libellés]}."""
-    return {"spent": sum(_run["spent"].values()), "models": list(_run["models"]), "skipped": list(_run["skipped"]),
+    return {"spent": sum(_run["spent"].values()), "models": list(_run["models"]), "skipped": list(dict.fromkeys(_run["skipped"])),
             "budgets": {name: (_run["spent"][name], cap) for name, cap in _run["caps"].items()}}
 
 

@@ -76,7 +76,7 @@ def evaluate(company: dict, cfg: dict, http: Http, allow_ai: bool = True,
 
     1. détection gratuite (API officielle, puis JSON du site, puis sitemap / liste HTML) ;
     2. si la source est absente ou médiocre (voir collect/quality.py) :
-       a. recherche IA de l'API (palier A, payée une fois, mémorisée) ;
+       a. recherche IA de l'API (palier A, mémorisée ; nombre d'essais limité) ;
        b. apprentissage par navigateur (palier B, gratuit mais lourd) ;
        on garde la meilleure source ;
     3. toujours rien → repli IA (palier D, payé à chaque run) ; `allow_reading=False` :
@@ -97,17 +97,19 @@ def evaluate(company: dict, cfg: dict, http: Http, allow_ai: bool = True,
             res.upgrade = {"date": date.today().isoformat(),
                            "from": res.board["type"] if res.board and res.jobs else None}
             best_ats = res.board["type"] if res.board and res.jobs else None
-            if use_ai and ai_locate.due(company, c["ai_locate_retry_days"]):
+            if use_ai and ai_locate.due(company, cfg):
                 logging.info(f"{company['name']}: source absente ou médiocre, recherche IA de l'API")
                 loc = ai_locate.locate(company["name"], company["url"], cfg, http, queries_for(cfg))
                 cost, searched = loc.cost, loc.attempted
+                waiting = bool(loc.board) and not loc.jobs and not res.jobs
+                better = bool(loc.board) and quality.better(loc.board.ats, loc.jobs, best_ats, res.jobs)
                 if searched:                 # sinon (budget épuisé) : à refaire dès le prochain run
-                    res.ai_locate = ai_locate.stamp(loc)
-                if loc.board and not loc.jobs and not res.jobs:
+                    res.ai_locate = ai_locate.stamp(loc, company, kept=waiting or better)
+                if waiting:
                     # API trouvée mais momentanément limitée : mémorisée, relevée au prochain run
                     res.status, res.error, res.board, res.needs_ai = "error", loc.error, loc.board.to_dict(), False
                     return Outcome(res, [], ai_cost=cost, ai_located=True)
-                if loc.board and quality.better(loc.board.ats, loc.jobs, best_ats, res.jobs):
+                if better:
                     logging.info(f"{company['name']}: API {loc.board.ats} trouvée par l'IA, mémorisée")
                     res.status, res.error, res.jobs, res.needs_ai = "ok", None, loc.jobs, False
                     res.board, best_ats, located = loc.board.to_dict(), loc.board.ats, True
@@ -284,6 +286,19 @@ def record(company: dict, out: Outcome):
         company.pop("postponed_since", None)
     if out.n_new:
         s["last_new_at"] = date.today().isoformat()
+
+
+def save_search(company: dict, out: Outcome):
+    """Enregistre aussitôt une recherche payante de l'API : si le run est interrompu avant
+    la fin, elle n'est ni perdue ni repayée. (Le reste est noté à la fin, avec l'envoi.)"""
+    def update(companies):
+        live = next((c for c in companies if c["url"] == company["url"]), None)
+        if live:
+            live["ai_locate"] = out.result.ai_locate
+            if out.ai_located:
+                live["ats"] = out.result.board
+    if out.result.ai_locate:
+        store.mutate(update)
 
 
 def remove_company(ref: str) -> dict | None:

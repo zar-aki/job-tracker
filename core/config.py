@@ -47,7 +47,8 @@ DEFAULTS: dict = {
         # une fois par entreprise, re-tentée après ai_locate_retry_days si rien trouvé
         "ai_locate_enabled": True,
         "ai_locate_budget_usd": 0.15,
-        "ai_locate_retry_days": 30,
+        "ai_locate_retry_days": 30,    # rien trouvé : délai avant un nouvel essai payant
+        "ai_locate_retries": 1,        # nombre de nouveaux essais, puis abandon (0 = aucun, null = sans fin)
         "ai_fallback_enabled": True,   # repli IA quand aucune API n'est reconnue (à chaque run)
         "ai_fallback_budget_usd": 0.25,
         "network": {
@@ -110,8 +111,8 @@ DEFAULTS: dict = {
         # Budgets IA de chaque nuit, séparés : ce qui reste de l'un ne passe pas à l'autre.
         # Une fois atteint, les appels restants sont reportés au lendemain (protège aussi
         # d'un futur modèle plus cher). 0 = aucune dépense, null = pas de limite.
-        "budget_collect_usd": 1.00,    # entreprises suivies : trouver leur accès gratuit, lire leurs offres
-        "budget_discovery_usd": 1.00,  # nouvelles entreprises : les trouver, puis chercher leur accès
+        "budget_collect_usd": 2.00,    # entreprises suivies : trouver leur accès gratuit, lire leurs offres
+        "budget_discovery_usd": 2.00,  # nouvelles entreprises : les trouver, puis chercher leur accès
     },
     # Appel à l'IA (claude -p), partagé par discovery et collect
     "ai": {

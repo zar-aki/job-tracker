@@ -92,6 +92,8 @@ def main():
     for c in sorted(companies, key=lambda c: (bool(result(c).jobs), c["added_by"] == store.AUTO)):
         if (result(c).needs_ai or result(c).weak or result(c).upgradable) and service.worth_paying(c, outcomes[c["url"]], cfg):
             out = outcomes[c["url"]] = service.evaluate(c, cfg, http, allow_ai, True, allow_reading=False)
+            if not args.dry_run:
+                service.save_search(c, out)
             if out.result.learned:
                 logging.info(f"{c['name']}: recette apprise par navigateur")
             if out.ai_located:
@@ -197,10 +199,18 @@ def main():
     expired = store.mutate(apply)
     for c in expired:
         logging.info(f"{c['name']}: essai terminé sans aucune offre, retirée")
-        leads.remember(c["name"], c["url"], leads.EXPIRED)
-    send_telegram(format_digest(new_jobs, len(companies) - waiting, problems, usage, sites,
-                                [(c["name"], len(out.relevant), out.ai_used) for c, out in added],
-                                [c["name"] for c in expired], unreadable, waiting))
+        leads.remember(c["name"], c["url"], leads.EXPIRED, c.get("ai_locate"))
+    digest = format_digest(new_jobs, len(companies) - waiting, problems, usage, sites,
+                           [(c["name"], len(out.relevant), out.ai_used) for c, out in added],
+                           [c["name"] for c in expired], unreadable, waiting)
+    try:
+        send_telegram(digest)
+    except Exception:
+        # Offres non notées comme envoyées : elles repartiront demain. Celles lues par l'IA
+        # demandent de relire leur page dès demain, même si ce n'est pas son tour.
+        unsent = {url for url, out in outcomes.items() if out.ai_used and out.n_new}
+        store.mutate(lambda cs: [c.pop("ai_read", None) for c in cs if c["url"] in unsent])
+        raise
     if new_jobs:
         append_jobs(new_jobs)
 
