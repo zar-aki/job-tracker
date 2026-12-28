@@ -68,8 +68,9 @@ alors que trouver son API ne se paie qu'une fois. Le budget du run
 **Les entreprises gratuites sont toutes lues chaque nuit**, sans limite de nombre : celles de ta
 liste et celles que le bot ajoute lui-même, à commencer par un catalogue de 268 entreprises déjà
 lues sans IA par le banc d'essai. Il les garde même sans offre pour toi ce soir : les surveiller ne
-coûte rien, et une offre peut paraître demain. La première nuit est longue (il faut
-trouver l'accès de chacune), les suivantes non.
+coûte rien, et une offre peut paraître demain. Mesuré sur le catalogue entier : 20 minutes la
+première nuit (242 entreprises ajoutées), 7 à 8 ensuite. Une entreprise du catalogue qui n'a pas
+répondu est réessayée la nuit suivante, sauf si son site refuse les robots.
 
 **Les entreprises payantes** (sans API, lues par l'IA) sont choisies :
 

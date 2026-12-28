@@ -161,10 +161,13 @@ class _Widener:
                 self.checked[cand.url] = (cand, company, out)
                 if is_free(out):
                     self.add(cand, company, out)
+                elif cand.origin == CATALOG:
+                    # déjà lue sans IA par le banc d'essai : l'échec est souvent passager,
+                    # elle est réessayée dès demain, sauf si son site refuse les robots
+                    if out and out.result.blocked:
+                        self.remember(cand, leads.NOTHING)
                 elif out and out.result.status == "error" and not out.result.blocked:
                     self.remember(cand, leads.ERROR)
-                elif cand.origin == CATALOG:        # n'est plus lisible gratuitement
-                    self.remember(cand, leads.NOTHING)
                 else:
                     to_locate.append(cand)
         order = [c.name for c in cands]         # pistes en attente et employeurs vus d'abord

@@ -114,10 +114,19 @@ class Free(Base):
         self.assertEqual({c["name"]: len(out.relevant) for c, out in w.added},
                          {"Acme": 1, "Vide": 0, "Loin": 0, "Flou": 0, "Cloud": 0})
         self.assertEqual({(c["added_by"], c["ats"]["type"]) for c in store.load_companies({})}, {("auto", "greenhouse")})
-        self.assertEqual(self.statuses(), {"Panne": "error", "Fermee": "nothing"})
+        self.locate.assert_not_called()
+        self.assertEqual(self.statuses(), {})
+        http.json.update(greenhouse("panne", GOOD))                   # réparée : ajoutée dès la nuit suivante
         again = widen.widen(config(), http, store.load_companies({}))
-        self.assertEqual(again.tried, 0)                              # déjà suivies ou écartées : rien à refaire
-        self.assertEqual(leads.closed(leads.load(), 90, date.today() + timedelta(days=91)), [])
+        self.assertEqual((again.tried, [c["name"] for c, _ in again.added]), (2, ["Panne"]))
+
+    def test_catalog_company_refusing_robots_is_left_alone(self):
+        self.catalog = [row("Fermee", "https://fermee.com/jobs")]
+        refused = Outcome(CheckResult(status="unsupported", blocked=True, needs_ai=False))
+        with mock.patch.object(service, "evaluate", return_value=refused):
+            widen.widen(config(), FakeHttp(), [])
+        self.assertEqual(self.statuses(), {"Fermee": "nothing"})
+        self.assertEqual(widen.widen(config(), FakeHttp(), []).tried, 0)
 
     def test_followed_refused_and_duplicates_skipped(self):
         followed = store.new_company("https://acme.com/jobs", "Acme Inc")
@@ -156,7 +165,7 @@ class Free(Base):
             return real(c, *a, **k)
         with mock.patch("pipeline.service.evaluate", side_effect=evaluate):
             w = widen.widen(config(), FakeHttp(json=greenhouse("acme", GOOD)), [])
-        self.assertEqual(([c["name"] for c, _ in w.added], self.statuses()), (["Acme"], {"Bug": "error"}))
+        self.assertEqual(([c["name"] for c, _ in w.added], self.statuses()), (["Acme"], {}))
 
 
 class Paid(Base):
