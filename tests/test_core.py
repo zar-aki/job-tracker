@@ -368,6 +368,16 @@ class Config(unittest.TestCase):
         self.assertEqual((c["match"]["strictness"], c["collect"]["ai_fallback_budget_usd"],
                           c["ai"]["model"], c["discovery"]["max_new"]), (0.5, 0.1, "m", 3))
 
+    def test_former_single_budget_is_split(self):
+        def budgets(raw):
+            with self.assertLogs(level="WARNING"):
+                p = build(raw)["pipeline"]
+            return p["budget_collect_usd"], p["budget_discovery_usd"]
+        self.assertEqual(budgets({"pipeline": {"max_budget_usd_run": 3}}), (1.5, 1.5))
+        self.assertEqual(budgets({"settings": {"max_budget_usd_run": 1.0}}), (0.5, 0.5))
+        self.assertEqual(budgets({"pipeline": {"max_budget_usd_run": 0}}), (None, None))      # voulait dire : sans limite
+        self.assertEqual(budgets({"pipeline": {"max_budget_usd_run": 3, "budget_collect_usd": 2}}), (2, 1.5))
+
     def test_collect_configure(self):
         import collect
         from collect.ats import base, workday

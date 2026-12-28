@@ -69,8 +69,8 @@ class Base(unittest.TestCase):
         self.locate = self.patch("collect.ai_locate.locate", side_effect=AssertionError("recherche payante"))
         self.read = self.patch("collect.ai_fallback.query", side_effect=AssertionError("lecture payante"))
         self.search = self.patch("pipeline.widen.discover_companies", return_value=([], 0.0, None))
-        claude_query.start_run(2.0)
-        self.addCleanup(claude_query.start_run, None)
+        claude_query.start_run(2.0, 2.0)
+        self.addCleanup(claude_query.start_run)
 
     def patch(self, target, **kw):
         p = mock.patch(target, **kw)
@@ -85,9 +85,9 @@ class Base(unittest.TestCase):
 
 
 def spend(cost, result):
-    """Faux appel payant : débite le budget du run."""
+    """Faux appel payant : débite le budget en cours."""
     def call(*a, **k):
-        claude_query._run["spent"] += cost
+        claude_query._account({"total_cost_usd": cost})
         return result(*a, **k) if callable(result) else result
     return call
 
@@ -187,11 +187,11 @@ class Paid(Base):
 
     def test_search_size_follows_what_is_left(self):
         def asked(cap):
-            claude_query.start_run(cap)
+            claude_query.start_run(0, cap)                            # budget des entreprises suivies : sans effet
             self.search.reset_mock()
             widen.widen(config(), FakeHttp(), [])
             return self.search.call_args[0][2] if self.search.called else 0
-        self.assertEqual([asked(cap) for cap in (None, 2.0, 1.0, 0.5, 0.40, 0.1)], [12, 11, 4, 1, 0, 0])
+        self.assertEqual([asked(cap) for cap in (None, 2.0, 1.0, 0.5, 0.40, 0.1, 0)], [12, 11, 4, 1, 0, 0, 0])
 
     def test_suggestions_beyond_budget_wait_for_tomorrow(self):
         found = [{"name": n, "careers_url": u, "reason": None} for n, u in
@@ -200,12 +200,12 @@ class Paid(Base):
         self.locate.side_effect = spend(0.15, Located(cost=0.15, error="introuvable"))
         self.read.side_effect = None
         self.read.return_value = ([], 0.1, None)
-        claude_query.start_run(0.60)
+        claude_query.start_run(0, 0.60)
         widen.widen(config(), FakeHttp(text={"https://uno.com/jobs": "<html/>"}), [])
         self.assertEqual(self.statuses(), {"Uno": "to_read", "Dos": "no_api", "Tres": "pending"})
         self.assertIsNone(self.locate.call_args_list[1][0][1])        # adresse LinkedIn jamais utilisée
         self.search.side_effect = None
-        claude_query.start_run(2.0)
+        claude_query.start_run(0, 2.0)
         widen.widen(config(), FakeHttp(), [])
         self.assertEqual(self.locate.call_count, 3)                   # reprise sans repayer la recherche web
         self.assertEqual(self.statuses()["Tres"], "no_api")
@@ -246,11 +246,10 @@ class Paid(Base):
 
     def test_reading_waits_for_budget_without_paying_the_search_again(self):
         leads.remember("Uno", "https://uno.com/jobs", leads.TO_READ)
-        claude_query.start_run(0.1)
-        claude_query._run["spent"] = 0.08
+        claude_query.start_run(2.0, 0.02)
         widen.widen(config(), FakeHttp(text=self.PAGE), [])
         self.assertEqual(self.statuses(), {"Uno": "to_read"})
-        claude_query.start_run(2.0)
+        claude_query.start_run(0, 2.0)
         self.read.side_effect = spend(0.1, ([self.OFFER], 0.1, None))
         self.assertEqual(len(widen.widen(config(), FakeHttp(text=self.PAGE), []).added), 1)
         self.locate.assert_not_called()
@@ -284,7 +283,7 @@ class Paid(Base):
 class LocateBudget(unittest.TestCase):
     """Un essai qui n'a pas eu lieu ne compte pas pour les 30 jours d'attente."""
     def setUp(self):
-        self.addCleanup(claude_query.start_run, None)
+        self.addCleanup(claude_query.start_run)
         self.cfg = config()
         self.cfg["collect"]["ai_fallback_enabled"] = False
         self.company = store.new_company("https://x.com/c", "Acme")
@@ -292,7 +291,7 @@ class LocateBudget(unittest.TestCase):
 
     def test_postponed_when_budget_is_short(self):
         claude_query.start_run(1.0)
-        claude_query._run["spent"] = 0.95
+        claude_query._account({"total_cost_usd": 0.95})
         with mock.patch("subprocess.run") as run:
             out = service.evaluate(self.company, self.cfg, self.http)
         run.assert_not_called()
@@ -326,8 +325,7 @@ class Rules(Base):
 
     def test_postponed_reading_is_not_a_failure(self):
         c = store.new_company("https://x.com/c", "Acme", store.AUTO)
-        claude_query.start_run(0.1)
-        claude_query._run["spent"] = 0.1
+        claude_query.start_run(0)
         for _ in range(40):
             service.record(c, service.read_by_ai(c, Outcome(CheckResult(status="unsupported", needs_ai=True)), config()))
         c["added_at"] = ago(60)
@@ -435,7 +433,7 @@ class Rules(Base):
 
         def updates(*a, **k):
             spent.append(claude_query.run_usage()["spent"])
-            claude_query._run["spent"] += 1.0
+            claude_query._account({"total_cost_usd": 1.0})
             if len(spent) == 3:
                 raise KeyboardInterrupt
         with mock.patch.object(commands, "process_updates", side_effect=updates), \
@@ -518,7 +516,7 @@ class NightlyRun(Base):
         self.follow("Quiet", read=2, locate=3, added=60)
         self.follow("Useful", hit=1, read=1, locate=3)
         cfg = config()
-        cfg["pipeline"]["max_budget_usd_run"] = 0.4
+        cfg["pipeline"].update(budget_collect_usd=0.4, budget_discovery_usd=0)
         with mock.patch("collect.ai_fallback.query", side_effect=spend(0.25, lambda *a: (
                 [Job("Data Engineer", "https://useful/1", location="Paris", score=0.9)], 0.25, None))) as read:
             msg = self.run_daily(cfg, FakeHttp(text={"https://quiet.com/c": "<html/>", "https://useful.com/c": "<html/>"}))
@@ -527,6 +525,71 @@ class NightlyRun(Base):
         self.assertIn("useful/1", msg)
         self.assertNotIn("Quiet", msg)                           # attente normale : pas d'alerte
         self.assertEqual(sorted(self.names()), ["Quiet", "Useful"])
+
+    def test_budgets_are_separate(self):
+        self.follow("Lente", hit=1, read=1, locate=3)
+        page = FakeHttp(text={"https://lente.com/c": "<html/>"})
+
+        def night(collect, discovery):
+            cfg = config()
+            cfg["pipeline"].update(budget_collect_usd=collect, budget_discovery_usd=discovery)
+            store.mutate(lambda cs: [c.update(ai_read=ago(1)) for c in cs])
+            self.search.reset_mock()
+            with mock.patch("collect.ai_fallback.query", side_effect=spend(0.25, ([], 0.25, None))) as read:
+                msg = self.run_daily(cfg, page)
+            return read.call_count, self.search.call_count, msg
+        self.search.side_effect = spend(0.3, ([], 0.3, None))
+        read, searched, msg = night(0.25, 1.0)                   # le premier épuisé, le second intact
+        self.assertEqual((read, searched), (1, 1))
+        self.assertIn("offres et accès gratuits $0.25 sur $0.25 · nouvelles entreprises $0.30 sur $1.00", msg)
+        self.assertEqual(night(0, 1.0)[:2], (0, 1))
+        self.assertEqual(night(1.0, 0)[:2], (1, 0))
+
+    def test_interrupted_work_resumes_the_next_nights(self):
+        names = [f"Boite{i}" for i in range(5)]
+        for n in names:
+            self.follow(n)
+        http = FakeHttp(text={f"https://{n.lower()}.com/c": "<html/>" for n in names})
+        cfg, searched, read = config(auto=False), [], []
+        cfg["pipeline"]["budget_collect_usd"] = 0.5
+        self.locate.side_effect = spend(0.15, lambda n, *a, **k: searched.append(n) or Located(cost=0.15, error="introuvable"))
+        # comme la vraie recherche : pas lancée si le reste ne la couvre pas
+        paid = self.locate.side_effect
+        self.locate.side_effect = lambda *a, **k: paid(*a, **k) if claude_query.can_afford(0.15) else Located(attempted=False)
+        per_night = []
+        with mock.patch("collect.ai_fallback.query", side_effect=spend(0.25, lambda n, *a: read.append(n) or ([], 0.25, None))):
+            for _ in range(5):
+                before = len(searched), len(read)
+                self.run_daily(cfg, http)
+                per_night.append((len(searched) - before[0], len(read) - before[1]))
+        self.assertEqual(sorted(searched), names)                # chaque accès cherché une seule fois
+        self.assertEqual(sorted(read), names)                    # et chaque page lue, à son tour
+        self.assertEqual(per_night, [(3, 0), (2, 1), (0, 2), (0, 2), (0, 0)])
+
+    def test_postponed_reading_goes_first_the_next_night(self):
+        for n in ("Active1", "Active2", "Active3"):              # donnent des offres : à relire chaque nuit
+            self.follow(n, hit=1, read=1, locate=3)
+        self.follow("Calme", added_by="auto", hit=20, read=9, locate=3)
+        names = ("active1", "active2", "active3", "calme")
+        http = FakeHttp(text={f"https://{n}.com/c": "<html/>" for n in names})
+        cfg, nights, start = config(auto=False), [], date.today()
+        cfg["pipeline"]["budget_collect_usd"] = 0.5              # deux lectures par nuit
+
+        class Day(date):
+            now = start
+
+            @classmethod
+            def today(cls):
+                return cls.now
+        with mock.patch.object(store, "date", Day), mock.patch.object(service, "date", Day), \
+                mock.patch("collect.ai_fallback.query", side_effect=spend(0.25, lambda n, *a: nights[-1].append(n) or (
+                    [Job("Data Engineer", f"https://{n}/{Day.now}", location="Paris", score=0.9)], 0.25, None))):
+            for n in range(4):
+                Day.now = start + timedelta(days=n)
+                nights.append([])
+                self.run_daily(cfg, http)
+        self.assertEqual(nights[:2], [["Active1", "Active2"], ["Active3", "Calme"]])
+        self.assertEqual(sorted(nights[2]), ["Active1", "Active2"])
 
     def test_own_companies_read_first_then_oldest_reading(self):
         log = []

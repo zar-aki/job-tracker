@@ -279,6 +279,9 @@ def record(company: dict, out: Outcome):
                        res.ai_locate, res.upgrade, res.ai_read)
     if out.postponed:
         s["consecutive_errors"] = errors      # pas une panne
+        company.setdefault("postponed_since", date.today().isoformat())      # passera en premier
+    elif out.ai_used or res.board:
+        company.pop("postponed_since", None)
     if out.n_new:
         s["last_new_at"] = date.today().isoformat()
 
@@ -324,7 +327,8 @@ def discover(cfg: dict, http: Http) -> tuple[list[Suggestion], float, str | None
     companies = store.load_companies(cfg)
     known = {c["name"] for c in companies} | {l["name"] for l in leads.load() if l["status"] == leads.REFUSED}
     known_urls = {store.normalize_url(c["url"]) for c in companies}
-    found, cost, error = discover_companies(cfg, known)
+    with claude_query.purse(claude_query.DISCOVERY):
+        found, cost, error = discover_companies(cfg, known)
     out = []
     for d in found:
         sug = Suggestion(d["name"], d["careers_url"], reason=d.get("reason"))

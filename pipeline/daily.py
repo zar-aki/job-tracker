@@ -2,14 +2,11 @@
 (collect), garde les pertinentes (match) et envoie le récapitulatif (telegram_bot).
 S'y ajoutent les offres des sites d'emploi (LinkedIn, Indeed), si activés.
 
-Le budget IA du run (`pipeline.max_budget_usd_run`) sert d'abord à rendre des
-entreprises gratuites, puis à en trouver de nouvelles :
-  1. lecture gratuite de toutes les entreprises ;
-  2. recherche Indeed par son connecteur, si activée (environ un centime) ;
-  3. recherche de l'API des entreprises qui n'en ont pas (payée une fois) ;
-  4. lecture par l'IA des pages restées sans API et qui donnent des offres ;
-  5. élargissement : nouvelles entreprises (pipeline/widen.py) ;
-  6. lecture par l'IA des autres pages sans API."""
+Lecture gratuite de toutes les entreprises, puis deux budgets IA séparés :
+  - `pipeline.budget_collect_usd`, pour les entreprises suivies : recherche Indeed par
+    son connecteur si activée (environ un centime), recherche de l'API de celles qui n'en
+    ont pas (payée une fois), lecture par l'IA des pages restées sans API ;
+  - `pipeline.budget_discovery_usd`, pour en trouver de nouvelles (pipeline/widen.py)."""
 import argparse
 import logging
 import sys
@@ -46,7 +43,7 @@ def main():
     cfg = load_config()
     p = cfg["pipeline"]
     collect.configure(cfg["collect"])
-    claude_query.start_run(p["max_budget_usd_run"])
+    claude_query.start_run(p["budget_collect_usd"], p["budget_discovery_usd"])
     http = Http()
 
     if args.listen:
@@ -104,9 +101,11 @@ def main():
             and service.worth_paying(c, outcomes[c["url"]], cfg)]
     for c in paid:                     # chacune à son rythme, selon les offres qu'elle donne
         outcomes[c["url"]].waiting = not args.only and not service.reading_due(c)
-    # si le budget ne suffit pas à toutes : celles de l'utilisateur d'abord, puis celles qui
-    # ont déjà donné des offres, puis les plus anciennement lues (chacune son tour)
-    paid.sort(key=lambda c: (c["added_by"] == store.AUTO, not c["stats"]["last_hit_at"], c.get("ai_read") or ""))
+    # si le budget ne suffit pas à toutes : celles reportées une nuit précédente d'abord (sinon
+    # les mêmes passeraient chaque nuit), puis celles de l'utilisateur, puis celles qui ont
+    # déjà donné des offres, puis les plus anciennement lues
+    paid.sort(key=lambda c: (c.get("postponed_since") or "9999", c["added_by"] == store.AUTO,
+                             not c["stats"]["last_hit_at"], c.get("ai_read") or ""))
     for c in paid:
         if outcomes[c["url"]].waiting:
             continue

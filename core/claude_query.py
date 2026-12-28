@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 from collections import namedtuple
+from contextlib import contextmanager
 
 # Chemin résolu une fois (le PATH de cron peut ne pas contenir nvm) ; `ai.claude_bin` le remplace.
 CLAUDE_BIN = shutil.which("claude") or "claude"
@@ -36,36 +37,59 @@ def _extract_json(text: str):
         return None
 
 
-# --- Suivi du run : plafond de dépense et modèles réellement utilisés -------------
+# --- Suivi du run : budgets et modèles réellement utilisés -------------------------
+# Deux budgets séparés, sans transfert de l'un à l'autre : récupérer les offres des
+# entreprises suivies (lecture par l'IA, recherche de leur API, connecteur Indeed), et
+# trouver de nouvelles entreprises. Un appel est débité du budget en cours (`purse`).
+#
 # config.yaml désigne les modèles par alias (haiku, sonnet) : le CLI les associe à la
 # dernière version de chaque gamme, et le modèle de secours peut prendre le relais.
 # Le modèle réel est donc relevé dans la réponse (modelUsage) et affiché.
+COLLECT, DISCOVERY = "collect", "discovery"
 MIN_CALL_BUDGET_USD = 0.03      # en dessous, un appel n'a pas de quoi aboutir : reporté
 CAP_REACHED = "plafond IA du run atteint (reporté au prochain run)"
 TIMED_OUT = "IA : délai dépassé"
-_run = {"cap": None, "spent": 0.0, "models": [], "skipped": []}
+_run = {}
 
 
-def start_run(cap_usd: float | None):
-    """Début d'un run : remet les compteurs à zéro ; `cap_usd` plafonne la dépense
-    totale (None ou 0 = pas de plafond)."""
-    _run.update(cap=cap_usd or None, spent=0.0, models=[], skipped=[])
+def start_run(collect_usd: float | None = None, discovery_usd: float | None = None):
+    """Début d'un run : remet les compteurs à zéro. Plafonds de dépense de chaque
+    budget : None = pas de plafond, 0 = aucune dépense."""
+    _run.update(caps={COLLECT: collect_usd, DISCOVERY: discovery_usd}, spent={COLLECT: 0.0, DISCOVERY: 0.0},
+                purse=COLLECT, models=[], skipped=[])
+
+
+start_run()
+
+
+@contextmanager
+def purse(name: str):
+    """Les appels faits dans ce bloc sont débités du budget `name`."""
+    previous, _run["purse"] = _run["purse"], name
+    try:
+        yield
+    finally:
+        _run["purse"] = previous
 
 
 def run_usage() -> dict:
-    """{"spent": USD, "models": [IDs exacts, le plus coûteux en premier], "skipped": [libellés]}."""
-    return {"spent": _run["spent"], "models": list(_run["models"]), "skipped": list(_run["skipped"])}
+    """{"spent": USD au total, "budgets": {nom: (dépensé, plafond)}, "models": [IDs exacts,
+    le plus coûteux en premier], "skipped": [libellés]}."""
+    return {"spent": sum(_run["spent"].values()), "models": list(_run["models"]), "skipped": list(_run["skipped"]),
+            "budgets": {name: (_run["spent"][name], cap) for name, cap in _run["caps"].items()}}
 
 
 def left() -> float:
-    """Reste à dépenser pour ce run (infini sans plafond)."""
-    return float("inf") if _run["cap"] is None else max(0.0, _run["cap"] - _run["spent"])
+    """Reste du budget en cours (infini sans plafond)."""
+    cap = _run["caps"][_run["purse"]]
+    return float("inf") if cap is None else max(0.0, cap - _run["spent"][_run["purse"]])
 
 
 def can_afford(budget_usd: float) -> bool:
-    """Le reste du run couvre-t-il (à 20 % près) un appel de ce budget ? Lancé avec
-    trop peu, il serait interrompu avant sa réponse : payé pour rien."""
-    return left() >= 0.8 * min(budget_usd, _run["cap"] or budget_usd)
+    """Le reste couvre-t-il (à 20 % près) un appel de ce budget ? Lancé avec trop peu,
+    il serait interrompu avant sa réponse : payé pour rien."""
+    cap = _run["caps"][_run["purse"]]
+    return left() >= max(MIN_CALL_BUDGET_USD, 0.8 * (budget_usd if cap is None else min(budget_usd, cap)))
 
 
 def postpone(label: str):
@@ -93,7 +117,7 @@ def _command(prompt: str, ai_cfg: dict, budget: float, output: str, tools: list[
 def _account(outer: dict) -> float:
     """Ajoute le coût et les modèles d'une réponse au suivi du run ; retourne le coût."""
     cost = float(outer.get("total_cost_usd") or 0.0)
-    _run["spent"] += cost
+    _run["spent"][_run["purse"]] += cost
     usage = outer.get("modelUsage") or {}
     for m in sorted(usage, key=lambda m: -(usage[m].get("costUSD") or 0)):
         if m not in _run["models"]:

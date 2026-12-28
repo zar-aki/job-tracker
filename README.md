@@ -53,17 +53,28 @@ Schéma de l'ordre des tentatives et de leur coût : [`docs/strategie_recuperati
 
 Le message liste aussi les entreprises ajoutées ou retirées par le bot, et les sources en échec.
 
-## Budget et élargissement (`pipeline/widen.py`)
+## Budgets et élargissement (`pipeline/widen.py`)
 
 Lire une entreprise par son API est gratuit. Faire lire sa page par l'IA se paie à chaque lecture,
-alors que trouver son API ne se paie qu'une fois. Le budget du run
-(`pipeline.max_budget_usd_run`, 2 $) est donc dépensé dans cet ordre :
+alors que trouver son API ne se paie qu'une fois. Chaque nuit dispose de **deux budgets séparés**
+(ce qui reste de l'un ne passe pas à l'autre) :
+
+**`pipeline.budget_collect_usd` (1 $) : les entreprises suivies**, dans cet ordre :
 
 1. recherche Indeed par son connecteur, si elle est activée (environ un centime) ;
-2. **recherche de l'API** des entreprises qui n'en ont pas (0,15 $ au plus par essai) ;
-3. lecture par l'IA des pages restées sans API dont c'est le tour (tableau ci-dessous) : les
-   tiennes d'abord, puis celles qui ont déjà donné une offre, puis les plus anciennement lues ;
-4. **nouvelles entreprises**, avec ce qui reste.
+2. **recherche de l'API** des entreprises qui n'en ont pas (0,15 $ au plus par essai). Rien trouvé :
+   nouvel essai payant après 30 jours (`collect.ai_locate_retry_days`) ; entre-temps, le bot
+   continue de chercher sans IA chaque nuit ;
+3. lecture par l'IA (0,25 $ au plus) des pages restées sans API dont c'est le tour (tableau
+   ci-dessous) : celles reportées une nuit précédente, puis les tiennes, puis celles qui ont déjà
+   donné une offre, puis les plus anciennement lues.
+
+**`pipeline.budget_discovery_usd` (1 $) : les nouvelles entreprises.** Les trouver, chercher leur API,
+lire leur page une première fois. Une fois ajoutées, elles relèvent du premier budget.
+
+Budget atteint : le travail restant est noté et reprend la nuit suivante avec un budget neuf, sans
+repayer ce qui a déjà été fait. 0 = aucune dépense, `null` = pas de limite. Le message indique ce que
+chaque budget a dépensé.
 
 **Les entreprises gratuites sont toutes lues chaque nuit**, sans limite de nombre : celles de ta
 liste et celles que le bot ajoute lui-même, à commencer par un catalogue de 268 entreprises déjà
@@ -77,7 +88,7 @@ les robots.
 
 - d'où viennent-elles : tes ajouts, les employeurs vus dans les offres LinkedIn / Indeed (si ces sites
   sont activés), et une recherche web qui demande autant de noms que le reste du budget permet
-  d'en identifier (11 avec 2 $, aucun sous 0,45 $) ;
+  d'en identifier (4 avec 1 $, 11 avec 2 $, aucun sous 0,45 $) ;
 - on cherche d'abord leur API : si elle est trouvée, elles deviennent gratuites ;
 - sinon l'IA lit leur page une fois (0,25 $ au plus) : elles n'entrent que si elle y trouve une
   offre pour toi, 5 par nuit au plus. Leur API est recherchée à nouveau tous les 30 jours ;
@@ -115,7 +126,7 @@ gratuites ; `--dry-run` et `--only` n'élargissent pas.
 | `/remove <n°\|nom\|url>` | retire une entreprise, qui ne sera plus reproposée |
 | `/list` | liste numérotée avec état (✅ ok, ⚠️ erreur, ❓ non supportée) ; 🌱 : ajoutée par le bot, affichée seulement si elle a une offre pour toi |
 | `/check <n°\|nom>` | offres pertinentes de cette entreprise maintenant ; aussi `/check linkedin`, `/check indeed` |
-| `/discover` | propose de nouvelles entreprises (recherche web par IA, budget `discovery.max_budget_usd`) ; chaque page proposée est vérifiée (API reconnue ?) et livrée avec sa commande `/add` prête à copier — cette commande n'ajoute rien elle-même |
+| `/discover` | propose de nouvelles entreprises (recherche web par IA, `discovery.max_budget_usd` au plus) ; chaque page proposée est vérifiée (API reconnue ?) et livrée avec sa commande `/add` prête à copier — cette commande n'ajoute rien elle-même |
 
 Coller directement une ou plusieurs URLs équivaut à `/add`.
 
@@ -398,7 +409,7 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
 | `collect.email_alerts` | LinkedIn et Indeed | `imap_host`, `imap_port`, `folder`, `lookback_days`, `max_messages`, `trust_location`, `senders` (expéditeurs lus, par site) |
 | `collect.indeed_connector` | Indeed | `enabled`, `country`, `locations`, `max_searches`, `max_age_days`, `trust_location`, `budget_usd` |
 | `match` | 3. adéquation | `strictness`, `keep_unknown_location` |
-| `pipeline` | orchestration, notification | `max_workers`, `max_budget_usd_run` (plafond IA du run, ou du jour avec `--listen` : au-delà, appels reportés au lendemain) |
+| `pipeline` | orchestration, notification | `max_workers`, `budget_collect_usd` et `budget_discovery_usd` (budgets IA du run, ou du jour avec `--listen` : au-delà, appels reportés au lendemain) |
 | `ai` | appel `claude -p` | `claude_bin`, `timeout_seconds`, `model` / `fallback_model` (alias `haiku` / `sonnet` : dernière version de chaque gamme ; le modèle réel et le coût du run sont affichés dans Telegram), `effort` (`low`, `medium`, `high`) |
 | `.env` | Telegram, alertes e-mail | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `MAIL_USER`, `MAIL_APP_PASSWORD` (secrets, non versionnés) |
 

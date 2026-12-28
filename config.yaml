@@ -36,14 +36,14 @@ companies: []
 
 discovery:                       # 1. trouver de nouvelles entreprises
   # Élargissement automatique : le bot lit chaque nuit toutes les entreprises gratuites
-  # qu'il connaît, et en cherche d'autres avec ce qui reste de `pipeline.max_budget_usd_run`.
+  # qu'il connaît, et en cherche d'autres avec `pipeline.budget_discovery_usd`.
   # false = rien n'est ajouté ni retiré sans toi.
   auto: true
   tries_per_run: 20              # employeurs vus sur LinkedIn / Indeed essayés par nuit
   max_added_per_run: 5           # entreprises payantes (lues par l'IA) ajoutées au plus par nuit
   trial_days: 30                 # payante, ajoutée par le bot, sans offre pendant ce délai : retirée
   max_new: 5                     # entreprises proposées par /discover
-  max_budget_usd: 0.30           # budget IA d'une recherche web
+  max_budget_usd: 0.30           # part de ce budget pour une recherche web
 
 collect:                         # 2. récupérer les offres
   # Apprentissage par navigateur (node + playwright) : pour une page dont l'API
@@ -100,10 +100,11 @@ match:                           # 3. adéquation avec le profil
 
 pipeline:                        # orchestration et notification Telegram
   max_workers: 8                 # entreprises contrôlées en parallèle
-  # Plafond de dépense IA du run entier : une fois atteint, les appels restants
-  # sont reportés au lendemain. Protège aussi d'un futur modèle plus cher.
-  # Ordre des dépenses : README, « Budget et élargissement ».
-  max_budget_usd_run: 2.00
+  # Budgets IA de chaque nuit, séparés : ce qui reste de l'un ne passe pas à l'autre.
+  # Une fois atteint, les appels restants sont reportés à la nuit suivante.
+  # 0 = aucune dépense, null = pas de limite. Détail : README, « Budgets et élargissement ».
+  budget_collect_usd: 1.00       # entreprises suivies : trouver leur accès gratuit, lire leurs offres
+  budget_discovery_usd: 1.00     # nouvelles entreprises : les trouver, puis chercher leur accès
 
 ai:                              # appel à claude -p (découverte, repli IA)
   # claude_bin: /chemin/vers/claude   # si la commande n'est pas dans le PATH (cron)

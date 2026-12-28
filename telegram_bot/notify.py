@@ -16,6 +16,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 MAX_MESSAGE_LENGTH = 4096
 SEND_ATTEMPTS = 5
+BUDGETS = {"collect": "offres et accès gratuits", "discovery": "nouvelles entreprises"}
 MAX_NAMES = 15           # noms d'entreprises cités au plus dans une ligne du récapitulatif
 
 
@@ -99,8 +100,12 @@ def format_usage(usage: dict | None) -> list[str]:
     if not usage or not (usage.get("models") or usage.get("spent") or usage.get("skipped")):
         return []
     lines = [f"🤖 {escape_md(', '.join(usage.get('models') or []) or 'aucun modèle')} · ${usage.get('spent', 0):.2f}"]
+    parts = [f"{BUDGETS[name]} ${spent:.2f}" + ("" if cap is None else f" sur ${cap:.2f}")
+             for name, (spent, cap) in (usage.get("budgets") or {}).items()]
+    if parts:
+        lines.append("💰 " + " · ".join(parts))
     if usage.get("skipped"):
-        lines.append("💸 Plafond IA du run atteint, reporté : " + escape_md(", ".join(usage["skipped"])))
+        lines.append("💸 Budget IA atteint, reporté à la prochaine nuit : " + escape_md(", ".join(usage["skipped"])))
     return lines
 
 

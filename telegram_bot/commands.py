@@ -224,7 +224,7 @@ def listen(cfg: dict, http):
     while True:
         if day != date.today():        # le plafond de dépense IA vaut par jour d'écoute
             day = date.today()
-            claude_query.start_run(cfg["pipeline"]["max_budget_usd_run"])
+            claude_query.start_run(cfg["pipeline"]["budget_collect_usd"], cfg["pipeline"]["budget_discovery_usd"])
         try:
             process_updates(cfg, http, timeout=50)
         except requests.RequestException as e:

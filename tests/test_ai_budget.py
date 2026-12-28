@@ -19,11 +19,11 @@ def reply(cost, models, result="[]"):
 
 class RunBudget(unittest.TestCase):
     def tearDown(self):
-        claude_query.start_run(None)
+        claude_query.start_run()
 
     def test_aliases_effort_and_real_model(self):
         self.assertEqual((AI["model"], AI["fallback_model"], AI["effort"]), ("haiku", "sonnet", "medium"))
-        claude_query.start_run(None)
+        claude_query.start_run()
         with mock.patch("subprocess.run", return_value=reply(0.04, {"claude-haiku-5-5": 0.03, "claude-sonnet-5-6": 0.01})) as run:
             claude_query.ask("p", AI, 0.30, label="Acme")
         cmd = run.call_args[0][0]
@@ -43,7 +43,7 @@ class RunBudget(unittest.TestCase):
         self.assertEqual((round(usage["spent"], 2), usage["skipped"]), (0.08, ["B"]))
         msg = format_digest([], 3, [], usage)
         self.assertIn("claude-haiku-5-5", msg)
-        self.assertIn("reporté : B", msg)
+        self.assertIn("reporté à la prochaine nuit : B", msg)
 
 
 class Discovery(unittest.TestCase):

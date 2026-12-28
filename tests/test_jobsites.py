@@ -342,7 +342,7 @@ class CallTool(unittest.TestCase):
     ARGS = {"search": "x", "location": "Paris", "country_code": "FR"}
 
     def tearDown(self):
-        claude_query.start_run(None)
+        claude_query.start_run()
 
     def stream(self, *events):
         return "\n".join(["Warning: bruit"] + [json.dumps(e) for e in events])

@@ -107,9 +107,11 @@ DEFAULTS: dict = {
     # Orchestration et notification
     "pipeline": {
         "max_workers": 8,              # entreprises contrôlées en parallèle
-        # Plafond de dépense IA du run entier : une fois atteint, les appels restants
-        # sont reportés au lendemain (protège aussi d'un futur modèle plus cher)
-        "max_budget_usd_run": 2.00,
+        # Budgets IA de chaque nuit, séparés : ce qui reste de l'un ne passe pas à l'autre.
+        # Une fois atteint, les appels restants sont reportés au lendemain (protège aussi
+        # d'un futur modèle plus cher). 0 = aucune dépense, null = pas de limite.
+        "budget_collect_usd": 1.00,    # entreprises suivies : trouver leur accès gratuit, lire leurs offres
+        "budget_discovery_usd": 1.00,  # nouvelles entreprises : les trouver, puis chercher leur accès
     },
     # Appel à l'IA (claude -p), partagé par discovery et collect
     "ai": {
@@ -176,6 +178,14 @@ def build(raw: dict) -> dict:
                 raise ConfigError(f"config.yaml : réglage inconnu `settings.{key}`")
             section, name = LEGACY[key]
             raw.setdefault(section, {}).setdefault(name, value)
+    pipeline = raw.get("pipeline")
+    if isinstance(pipeline, dict) and "max_budget_usd_run" in pipeline:      # ancien budget unique
+        total = pipeline.pop("max_budget_usd_run") or None                   # 0 voulait dire « sans limite »
+        half = total / 2 if isinstance(total, (int, float)) else total
+        logging.warning("config.yaml : `pipeline.max_budget_usd_run` est remplacé par `budget_collect_usd` et "
+                        "`budget_discovery_usd` (réparti à parts égales en attendant)")
+        pipeline.setdefault("budget_collect_usd", half)
+        pipeline.setdefault("budget_discovery_usd", half)
     return _merge(DEFAULTS, raw, "")
 
 

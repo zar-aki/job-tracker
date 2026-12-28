@@ -7,7 +7,7 @@ rythme de ses nouvelles offres (service.reading_due) et retirée après
 `discovery.trial_days` jours sans aucune offre (core/company_store.trial_over). Son API
 est recherchée à nouveau tous les `ai_locate_retry_days`.
 
-Du gratuit vers le payant, avec ce qui reste du budget du run :
+Du gratuit vers le payant, dans la limite de `pipeline.budget_discovery_usd` :
   1. catalogue entier (la première nuit surtout : ensuite, il est déjà suivi), pistes en
      attente et employeurs vus dans les alertes LinkedIn / Indeed : API cherchée sans IA ;
   2. pistes sans API reconnue : recherche IA de l'API (payée une fois) ;
@@ -56,7 +56,13 @@ class Widening:
 
 def widen(cfg: dict, http: Http, companies: list[dict], sites: list[SiteOutcome] = (),
           allow_paid: bool = True) -> Widening:
-    """Chaque ajout et chaque résultat sont enregistrés aussitôt."""
+    """Chaque ajout et chaque résultat sont enregistrés aussitôt. Toutes les dépenses, y
+    compris la recherche de l'API des nouvelles entreprises, vont au budget d'extension."""
+    with claude_query.purse(claude_query.DISCOVERY):
+        return _widen(cfg, http, companies, sites, allow_paid and claude_query.left() >= claude_query.MIN_CALL_BUDGET_USD)
+
+
+def _widen(cfg, http, companies, sites, allow_paid) -> Widening:
     w = _Widener(cfg, http, companies, allow_paid)
     if cfg["discovery"]["auto"]:
         w.process(w.free_candidates(sites))
