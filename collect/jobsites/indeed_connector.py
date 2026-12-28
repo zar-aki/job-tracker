@@ -130,7 +130,7 @@ def recent(job: Job, max_age_days: int, today: Optional[date] = None) -> bool:
 
 
 def collect(cfg: dict) -> SiteResult:
-    """Lance les recherches du jour. À n'appeler que si `indeed_connector.enabled`."""
+    """Lance les recherches du jour. À n'appeler que si Indeed et son connecteur sont activés."""
     c = cfg["collect"]["indeed_connector"]
     res = SiteResult("indeed", trust_location=c["trust_location"])
     calls, res.error = searches(cfg)

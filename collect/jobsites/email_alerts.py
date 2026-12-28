@@ -33,7 +33,7 @@ from datetime import date, timedelta
 from email.message import EmailMessage
 from email.utils import parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from dotenv import load_dotenv
@@ -308,13 +308,10 @@ def credentials() -> Optional[tuple[str, str]]:
     return (user, password) if user and password else None
 
 
-def configured(cfg: dict) -> bool:
-    return bool(cfg["enabled"] and credentials())
-
-
-def _senders(cfg: dict) -> dict[str, list[str]]:
+def _senders(cfg: dict, sites: Iterable[str] = SITES) -> dict[str, list[str]]:
+    """Expéditeurs lus, pour les seuls `sites` demandés."""
     return {site: [s.casefold() for s in ([v] if isinstance(v, str) else v or [])]
-            for site, v in cfg["senders"].items() if site in SITES}
+            for site, v in cfg["senders"].items() if site in SITES and site in sites}
 
 
 def site_of_sender(address: str, senders: dict[str, list[str]]) -> Optional[str]:
@@ -352,15 +349,17 @@ def _sender(msg: EmailMessage) -> str:
     return parseaddr(str(msg["From"] or ""))[1].casefold()
 
 
-def read_mailbox(cfg: dict, today: Optional[date] = None) -> tuple[list[tuple[str, EmailMessage]], set[str]]:
-    """Messages d'alerte récents [(site, message)], et les autres expéditeurs
-    LinkedIn / Indeed rencontrés (aide au réglage de `senders`)."""
+def read_mailbox(cfg: dict, sites: Iterable[str] = SITES,
+                 today: Optional[date] = None) -> tuple[list[tuple[str, EmailMessage]], set[str]]:
+    """Messages d'alerte récents des `sites` [(site, message)], et les autres
+    expéditeurs de ces sites rencontrés (aide au réglage de `senders`)."""
     user, password = credentials()
     host = cfg["imap_host"]
     if "gmail" in host:
         password = password.replace(" ", "")   # Google affiche le mot de passe par blocs de 4
-    senders = _senders(cfg)
-    domains = list(dict.fromkeys(list(_DOMAINS.values())
+    senders = _senders(cfg, sites)
+    own = [_DOMAINS[s] for s in senders]
+    domains = list(dict.fromkeys(own
                                  + [e.rpartition("@")[2] for entries in senders.values() for e in entries]))
     since = (today or date.today()) - timedelta(days=cfg["lookback_days"])
     with imaplib.IMAP4_SSL(host, cfg["imap_port"], ssl_context=ssl.create_default_context(),
@@ -379,7 +378,7 @@ def read_mailbox(cfg: dict, today: Optional[date] = None) -> tuple[list[tuple[st
             site = site_of_sender(address, senders)
             if site:
                 kept[num] = site
-            elif any(_on(address.rpartition("@")[2], d) for d in _DOMAINS.values()):
+            elif any(_on(address.rpartition("@")[2], d) for d in own):
                 others.add(address)
         recent = sorted(kept, key=int, reverse=True)[: cfg["max_messages"]]
         out = []
@@ -390,12 +389,12 @@ def read_mailbox(cfg: dict, today: Optional[date] = None) -> tuple[list[tuple[st
         return out, others
 
 
-def collect(cfg: dict) -> list[SiteResult]:
-    """Offres des alertes reçues, une entrée par site. `cfg` = section
-    `collect.email_alerts` ; à n'appeler que si `configured(cfg)`."""
-    sites = list(_senders(cfg))
+def collect(cfg: dict, sites: Iterable[str] = SITES) -> list[SiteResult]:
+    """Offres des alertes reçues, une entrée par site demandé. `cfg` = section
+    `collect.email_alerts` ; à n'appeler que si `credentials()` est renseigné."""
+    sites = list(_senders(cfg, sites))
     try:
-        messages, others = read_mailbox(cfg)
+        messages, others = read_mailbox(cfg, sites)
     except (imaplib.IMAP4.error, OSError, UnicodeError) as e:
         reason = str(e.args[0].decode("utf-8", "replace") if e.args and isinstance(e.args[0], bytes) else e)
         logging.warning(f"Alertes e-mail illisibles : {reason}")

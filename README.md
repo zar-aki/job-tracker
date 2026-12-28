@@ -43,7 +43,7 @@ Schéma de l'ordre des tentatives et de leur coût : [`docs/strategie_recuperati
      meilleure source est gardée ;
    - toujours aucune offre → repli IA (lecture de la page à chaque run, plafonné), si activé.
    L'ordre suit la **qualité d'abord, le coût ensuite**.
-3. **LinkedIn et Indeed**, si configurés : lit les alertes e-mail reçues et interroge le
+3. **LinkedIn et Indeed**, si activés (`collect.jobsites`) : lit les alertes e-mail reçues et interroge le
    connecteur Indeed (voir plus bas).
 4. Filtre localement (mots-clés, exclusions, lieu — `match/matcher.py`, sans IA),
    déduplique contre `data/jobs_seen.csv`, envoie les nouveautés sur Telegram.
@@ -81,7 +81,26 @@ parallèle, la base est protégée par un verrou de fichier).
 ## LinkedIn et Indeed (`collect/jobsites/`)
 
 En plus des entreprises suivies, le bot peut relever les offres de LinkedIn et d'Indeed, tous
-employeurs confondus. Les deux sites refusent les robots : leurs pages ne sont **jamais** lues
+employeurs confondus. C'est **facultatif et désactivé par défaut** ; active l'un, l'autre ou les
+deux dans `config.local.yaml` :
+
+```yaml
+collect:
+  jobsites:
+    linkedin: true
+    indeed: false
+```
+
+Un site désactivé n'est pas consulté du tout : ses alertes ne sont pas lues, même si l'autre site
+est actif. Un site activé sans rien de configuré est signalé dans le récapitulatif.
+
+| Je veux | `jobsites` | À configurer |
+|---|---|---|
+| LinkedIn seul | `linkedin: true` | alertes e-mail |
+| Indeed seul | `indeed: true` | alertes e-mail, connecteur Indeed, ou les deux |
+| Les deux | `linkedin: true`, `indeed: true` | alertes e-mail (couvrent les deux) ; connecteur Indeed en plus si tu veux |
+
+Les deux sites refusent les robots : leurs pages ne sont **jamais** lues
 (une adresse LinkedIn ou Indeed envoyée à `/add` est refusée avec une explication). Deux canaux,
 indépendants ; tour d'horizon et raisons des choix : [`docs/linkedin_indeed.md`](docs/linkedin_indeed.md).
 
@@ -123,7 +142,7 @@ claude mcp add --transport http --scope user indeed https://mcp.indeed.com/claud
 claude mcp login indeed
 ```
 
-Puis `collect.indeed_connector.enabled: true` dans `config.local.yaml`. Le bot cherche tes
+Puis `collect.indeed_connector.enabled: true` dans `config.local.yaml` (avec `jobsites.indeed: true`). Le bot cherche tes
 mots-clés dans tes villes (et en télétravail si `remote_ok`), au plus `max_searches` recherches
 par run ; au-delà, elles tournent d'un jour à l'autre. Avec plusieurs pays, précise `locations`.
 
@@ -321,7 +340,8 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
 | `companies` | — | liste de départ (copiée dans `data/companies.json` au 1er run) |
 | `discovery` | 1. découverte | `max_new`, `max_budget_usd`, `angles` (angle de recherche du jour, en rotation) |
 | `collect` | 2. récupération | `learning_enabled`, `ai_locate_enabled`, `ai_locate_budget_usd`, `ai_locate_retry_days`, `ai_fallback_enabled`, `ai_fallback_budget_usd` ; `network` (délai, essais, pause entre requêtes, `slow_domains`) ; `learning.capture_timeout_seconds` ; `max_jobs` (plafond d'offres par ATS, ex. `{workday: 200}`) |
-| `collect.email_alerts` | LinkedIn et Indeed | `enabled`, `imap_host`, `imap_port`, `folder`, `lookback_days`, `max_messages`, `trust_location`, `senders` (expéditeurs lus, par site) |
+| `collect.jobsites` | LinkedIn et Indeed | `linkedin`, `indeed` : `true` pour activer le site (défaut : `false`) |
+| `collect.email_alerts` | LinkedIn et Indeed | `imap_host`, `imap_port`, `folder`, `lookback_days`, `max_messages`, `trust_location`, `senders` (expéditeurs lus, par site) |
 | `collect.indeed_connector` | Indeed | `enabled`, `country`, `locations`, `max_searches`, `max_age_days`, `trust_location`, `budget_usd` |
 | `match` | 3. adéquation | `strictness`, `keep_unknown_location` |
 | `pipeline` | orchestration, notification | `max_workers`, `max_results_per_source`, `max_results_per_jobsite`, `max_results_per_run`, `max_budget_usd_run` (plafond IA du run : au-delà, appels reportés au lendemain) |

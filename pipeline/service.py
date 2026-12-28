@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from collect import ai_fallback, ai_locate, ats, jobsites, quality
 from collect.ats import Http
-from collect.jobsites import SITES, email_alerts, indeed_connector
+from collect.jobsites import SITES, SiteResult, email_alerts, indeed_connector
 from collect.tracker import CheckResult, check_company, learn_recipe
 from core import company_store as store
 from core.models import Job
@@ -134,31 +134,47 @@ class SiteOutcome:
     cost_usd: float = 0.0
 
 
-def jobsites_configured(cfg: dict, allow_ai: bool = True) -> dict[str, list[str]]:
-    """Canaux actifs par site : {"indeed": ["alertes e-mail", "connecteur"], …}."""
+MAIL, CONNECTOR = "alertes e-mail", "connecteur"
+
+
+def jobsite_channels(cfg: dict, allow_ai: bool = True) -> dict[str, list[str]]:
+    """Sites ACTIVÉS (`collect.jobsites`) et leurs canaux utilisables :
+    {"linkedin": ["alertes e-mail"], "indeed": []}. Liste vide = activé mais rien
+    de configuré ; site absent = désactivé, jamais consulté."""
+    c = cfg["collect"]
     out: dict[str, list[str]] = {}
-    if email_alerts.configured(cfg["collect"]["email_alerts"]):
-        for site in SITES:
-            if cfg["collect"]["email_alerts"]["senders"].get(site):
-                out.setdefault(site, []).append("alertes e-mail")
-    if allow_ai and cfg["collect"]["indeed_connector"]["enabled"]:
-        out.setdefault("indeed", []).append("connecteur")
+    for site in SITES:
+        if not c["jobsites"][site]:
+            continue
+        out[site] = [MAIL] if email_alerts.credentials() and c["email_alerts"]["senders"].get(site) else []
+        if site == "indeed" and allow_ai and c["indeed_connector"]["enabled"]:
+            out[site].append(CONNECTOR)
     return out
 
 
+def jobsite_problem(site: str, cfg: dict) -> str | None:
+    """Pourquoi ce site ne peut pas être consulté (None : tout est prêt)."""
+    channels = jobsite_channels(cfg)
+    if site not in channels:
+        return f"désactivé : mettre `collect.jobsites.{site}: true` dans config.local.yaml"
+    if not channels[site]:
+        return "activé, mais rien à lire : renseigner MAIL_USER et MAIL_APP_PASSWORD dans .env" + (
+            ", ou activer collect.indeed_connector" if site == "indeed" else "")
+    return None
+
+
 def check_jobsites(cfg: dict, allow_ai: bool = True, only: str | None = None) -> list[SiteOutcome]:
-    """LinkedIn et Indeed : récupère puis filtre les offres de chaque canal actif.
+    """Sites d'emploi activés : récupère puis filtre les offres de chaque canal.
     Les alertes e-mail passent en premier : leurs liens Indeed sont stables."""
-    active = jobsites_configured(cfg, allow_ai)
-    results = []
-    if any("alertes e-mail" in ch for s, ch in active.items() if only in (None, s)):
-        results += email_alerts.collect(cfg["collect"]["email_alerts"])
-    if "connecteur" in active.get("indeed", []) and only in (None, "indeed"):
+    active = {s: ch for s, ch in jobsite_channels(cfg, allow_ai).items() if only in (None, s)}
+    results = [SiteResult(s, error=jobsite_problem(s, cfg)) for s in active if jobsite_problem(s, cfg)]
+    by_mail = [s for s, ch in active.items() if MAIL in ch]
+    if by_mail:
+        results += email_alerts.collect(cfg["collect"]["email_alerts"], by_mail)
+    if CONNECTOR in active.get("indeed", []):
         results.append(indeed_connector.collect(cfg))
     outcomes: dict[str, SiteOutcome] = {}
     for res in results:
-        if only not in (None, res.site):
-            continue
         out = outcomes.setdefault(res.site, SiteOutcome(res.site, SITES[res.site]))
         kept = filter_jobs(res.jobs, cfg, trust_location=res.trust_location)
         for j in kept:

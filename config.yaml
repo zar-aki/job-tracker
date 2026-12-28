@@ -61,13 +61,18 @@ collect:                         # 2. récupérer les offres
     slow_domains:                # sites protégés par un limiteur : pause plus longue
       myworkdayjobs.com: 2.0
       myworkdaysite.com: 2.0
-  # LinkedIn et Indeed par leurs alertes e-mail : actif dès que MAIL_USER et
-  # MAIL_APP_PASSWORD sont dans .env (README, « LinkedIn et Indeed »).
+  # Sites d'emploi, facultatifs : active l'un, l'autre ou les deux.
+  # Mise en route : README, « LinkedIn et Indeed ».
+  jobsites:
+    linkedin: false
+    indeed: false
+  # Leurs alertes e-mail : adresse et mot de passe d'application dans .env.
   email_alerts:
     imap_host: "imap.gmail.com"
     folder: "INBOX"              # ou le libellé Gmail où tu ranges les alertes
     lookback_days: 7             # messages relus à chaque run (le déjà-vu est écarté)
-  # Indeed par son connecteur officiel pour Claude : à connecter une fois (README).
+  # Recherche Indeed par son connecteur officiel, en plus ou à la place des alertes
+  # (à connecter une fois, voir README ; sans effet si jobsites.indeed est false).
   indeed_connector:
     enabled: false
     max_searches: 8              # mots-clés × villes par run (au-delà : rotation quotidienne)

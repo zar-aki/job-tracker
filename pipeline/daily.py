@@ -1,6 +1,6 @@
 """Run quotidien (cron) : pour chaque entreprise suivie, récupère les offres
 (collect), garde les pertinentes (match) et envoie le récapitulatif (telegram_bot).
-S'y ajoutent les offres des sites d'emploi (LinkedIn, Indeed), si configurés."""
+S'y ajoutent les offres des sites d'emploi (LinkedIn, Indeed), si activés."""
 import argparse
 import logging
 import sys
@@ -53,8 +53,9 @@ def main():
     only_site = args.only.casefold() if args.only and args.only.casefold() in service.JOBSITES else None
     if only_site:
         companies = []
-        if not service.jobsites_configured(cfg, not args.no_ai).get(only_site):
-            logging.error(f"{service.JOBSITES[only_site]} : aucun canal configuré (README, « LinkedIn et Indeed »)")
+        problem = service.jobsite_problem(only_site, cfg)
+        if problem:
+            logging.error(f"{service.JOBSITES[only_site]} : {problem}")
             sys.exit(1)
     elif args.only:
         c = store.find(companies, args.only)

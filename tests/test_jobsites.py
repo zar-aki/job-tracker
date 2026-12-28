@@ -25,7 +25,14 @@ from telegram_bot.notify import format_digest
 
 PROFILE = {"profile": {"keywords": ["data engineer"], "exclude_keywords": ["stage"]},
            "location": {"countries": ["France"], "cities": ["Paris", "Lyon"], "remote_ok": True}}
-CFG = build(PROFILE)
+
+
+def config(linkedin=True, indeed=True, connector=False):
+    return build({**PROFILE, "collect": {"jobsites": {"linkedin": linkedin, "indeed": indeed},
+                                         "indeed_connector": {"enabled": connector}}})
+
+
+CFG = config()
 TOKENS = "?trackingId=abc%3D%3D&refId=x&midToken=AQE&otpToken=SECRET"
 MAIL_ENV = {"MAIL_USER": "moi@example.com", "MAIL_APP_PASSWORD": "abcd efgh"}
 
@@ -248,10 +255,28 @@ class Mailbox(unittest.TestCase):
         self.assertIsNone(in_res.error)
         self.assertIn("aucune alerte", in_res.note)
 
-    def test_not_configured_without_credentials(self):
+    def test_each_site_is_optional(self):
+        def run(**kw):
+            FakeImap.log = []
+            sites = [o.site for o in service.check_jobsites(config(**kw))]
+            asked = next((e[1] for e in FakeImap.log if e[0] == "search"), "")
+            bodies = sorted(e[1] for e in FakeImap.log if e[0] == "fetch" and "HEADER" not in e[2])
+            return sites, "linkedin.com" in asked, "indeed.com" in asked, bodies
+        self.assertEqual(run(linkedin=True, indeed=True), (["linkedin", "indeed"], True, True, ["1", "3"]))
+        self.assertEqual(run(linkedin=True, indeed=False), (["linkedin"], True, False, ["1"]))
+        self.assertEqual(run(linkedin=False, indeed=True), (["indeed"], False, True, ["3"]))
+        self.assertEqual(run(linkedin=False, indeed=False), ([], False, False, []))
+        self.assertEqual(FakeImap.log, [])                                 # tout désactivé : boîte jamais ouverte
+        self.assertEqual(service.check_jobsites(build(PROFILE)), [])       # défaut : désactivé
+
+    def test_enabled_without_credentials_is_reported(self):
         with mock.patch.dict(os.environ, {"MAIL_APP_PASSWORD": ""}):
-            self.assertEqual(service.jobsites_configured(CFG), {})
-            self.assertEqual(service.check_jobsites(CFG), [])
+            linkedin, indeed = service.check_jobsites(CFG)
+            self.assertIn("MAIL_USER", linkedin.errors[0])
+            self.assertNotIn("connector", linkedin.errors[0])
+            self.assertIn("indeed_connector", indeed.errors[0])
+            self.assertIsNone(service.jobsite_problem("indeed", config(connector=True)))   # connecteur seul : suffisant
+        self.assertEqual(FakeImap.log, [])
 
 
 class IndeedConnector(unittest.TestCase):
@@ -392,12 +417,13 @@ class Dedupe(unittest.TestCase):
 
 class Orchestration(unittest.TestCase):
     def test_channels_merged_and_filtered(self):
-        cfg = build({**PROFILE, "collect": {"indeed_connector": {"enabled": True}}})
+        cfg = config(connector=True)
         by_mail = [SiteResult("linkedin", [Job("Data Engineer", "l1", "Acme", "Puteaux, France"), Job("Stage Data Engineer", "l2", "Acme", "Paris")]),
                    SiteResult("indeed", note="aucune alerte reçue depuis 7 j")]
         by_api = SiteResult("indeed", [Job("Cloud Data Engineer", "i1", "Globex", "Lyon (69)")], error="1 réponse(s) illisible(s)", cost_usd=0.01)
         with mock.patch.dict(os.environ, MAIL_ENV), \
-                mock.patch("collect.jobsites.email_alerts.collect", return_value=by_mail), \
+                mock.patch("collect.jobsites.email_alerts.collect",
+                           side_effect=lambda c, sites: [r for r in by_mail if r.site in sites]), \
                 mock.patch("collect.jobsites.indeed_connector.collect", return_value=by_api) as api:
             linkedin, indeed = service.check_jobsites(cfg)
             self.assertEqual([j.url for j in linkedin.relevant], ["l1"])            # zone de l'alerte acceptée, exclusion appliquée
@@ -406,6 +432,8 @@ class Orchestration(unittest.TestCase):
             self.assertEqual(api.call_count, 1)
             service.check_jobsites(cfg, allow_ai=False)
             self.assertEqual(api.call_count, 1)                                     # --no-ai : pas de connecteur
+            service.check_jobsites(config(indeed=False, connector=True))
+            self.assertEqual(api.call_count, 1)                                     # Indeed désactivé : idem
         msg = format_digest(linkedin.relevant + indeed.relevant, 2, [], None, [linkedin, indeed])
         self.assertIn("· via LinkedIn", msg)
         self.assertIn("📬 Indeed : 1 offre(s), 1 pertinente(s)", msg)
@@ -425,11 +453,14 @@ class Orchestration(unittest.TestCase):
 
     def test_check_command(self):
         with mock.patch.dict(os.environ, {"MAIL_USER": "", "MAIL_APP_PASSWORD": ""}):
-            self.assertIn("pas configuré", commands.handle_message("/check LinkedIn", CFG, None))
+            self.assertIn("rien à lire", commands.handle_message("/check LinkedIn", CFG, None))
+            self.assertIn("désactivé", commands.handle_message("/check indeed", config(indeed=False), None))
 
     def test_config_checked(self):
         with self.assertRaises(ConfigError):
             build({"collect": {"email_alerts": {"foldr": "x"}}})
+        with self.assertRaises(ConfigError):
+            build({"collect": {"jobsites": {"linkedin": "oui"}}})
         cfg = build({"collect": {"email_alerts": {"senders": {"indeed": ["indeed.com"]}}}})
         self.assertEqual(cfg["collect"]["email_alerts"]["senders"]["indeed"], ["indeed.com"])
         self.assertIn("jobalerts-noreply@linkedin.com", cfg["collect"]["email_alerts"]["senders"]["linkedin"])

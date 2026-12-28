@@ -56,10 +56,14 @@ DEFAULTS: dict = {
         "learning": {
             "capture_timeout_seconds": 45,
         },
-        # LinkedIn et Indeed par leurs alertes e-mail (collect/jobsites/email_alerts.py).
-        # Actif seulement si MAIL_USER et MAIL_APP_PASSWORD sont dans .env.
+        # Sites d'emploi, facultatifs : l'un, l'autre, les deux ou aucun (défaut).
+        "jobsites": {
+            "linkedin": False,
+            "indeed": False,
+        },
+        # Leurs alertes e-mail (collect/jobsites/email_alerts.py) ; demande MAIL_USER et
+        # MAIL_APP_PASSWORD dans .env. Seuls les sites activés ci-dessus sont lus.
         "email_alerts": {
-            "enabled": True,
             "imap_host": "imap.gmail.com",
             "imap_port": 993,
             "folder": "INBOX",         # dossier ou libellé Gmail où arrivent les alertes
@@ -72,7 +76,8 @@ DEFAULTS: dict = {
                 "indeed": ["alert@indeed.com", "jobalert.indeed.com"],
             },
         },
-        # Indeed par son connecteur officiel pour Claude (collect/jobsites/indeed_connector.py)
+        # Recherche Indeed par son connecteur officiel pour Claude (collect/jobsites/
+        # indeed_connector.py), en plus ou à la place des alertes ; sans effet si jobsites.indeed est false
         "indeed_connector": {
             "enabled": False,          # demande un compte Indeed connecté à `claude` (voir README)
             "country": "",             # code pays (FR, CA…) ; défaut : location.countries s'il est unique

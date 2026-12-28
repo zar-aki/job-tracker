@@ -87,8 +87,8 @@ def cmd_remove(args: str, cfg: dict, http) -> str:
 
 def cmd_list(args: str, cfg: dict, http) -> str:
     companies = store.load_companies(cfg)
-    sites = [f"📬 {service.JOBSITES[s]} — {escape_md(' + '.join(channels))}"
-             for s, channels in service.jobsites_configured(cfg).items()]
+    sites = [f"📬 {service.JOBSITES[s]} — {escape_md(' + '.join(channels) or service.jobsite_problem(s, cfg))}"
+             for s, channels in service.jobsite_channels(cfg).items()]
     if not companies:
         return "\n".join(["Aucune entreprise suivie. Envoie une URL de page carrières."] + sites)
     lines = [f"*{len(companies)} entreprise(s) suivie(s)*"]
@@ -103,8 +103,9 @@ def cmd_list(args: str, cfg: dict, http) -> str:
 
 def _check_jobsite(site: str, cfg: dict) -> str:
     label = service.JOBSITES[site]
-    if site not in service.jobsites_configured(cfg):
-        return f"{label} n'est pas configuré (README, « LinkedIn et Indeed »)."
+    problem = service.jobsite_problem(site, cfg)
+    if problem:
+        return f"{label} — {escape_md(problem)}"
     lines = []
     for s in service.check_jobsites(cfg, only=site):
         lines.append(f"*{label}* — {s.note if s.note and not s.total else f'{s.total} offre(s), {len(s.relevant)} pertinente(s)'}")
