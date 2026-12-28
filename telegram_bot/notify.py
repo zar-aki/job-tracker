@@ -14,6 +14,7 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 MAX_MESSAGE_LENGTH = 4096
+MAX_NAMES = 15           # noms d'entreprises cités au plus dans une ligne du récapitulatif
 
 
 _MD_SPECIAL = re.compile(r"([_*`\[])")
@@ -80,9 +81,12 @@ def format_usage(usage: dict | None) -> list[str]:
 
 
 def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict | None = None,
-                  sites: list = (), added: list[tuple[str, str, int]] = (), expired: list[str] = ()) -> str:
+                  sites: list = (), added: list[tuple[str, int, bool]] = (), expired: list[str] = (),
+                  later: int = 0, unreadable: int = 0) -> str:
     """Message du run quotidien : nouvelles offres, entreprises et sites d'emploi vérifiés,
-    entreprises ajoutées à l'essai (nom, source, offres) ou retirées, problèmes."""
+    entreprises ajoutées par le bot (nom, offres, lue par l'IA ?) ou retirées, problèmes.
+    `later` : offres gardées pour les prochains messages ; `unreadable` : entreprises
+    ajoutées par le bot et illisibles cette nuit (comptées, pas détaillées)."""
     site_labels = {s.label for s in sites}
     date_str = datetime.now().strftime("%A %d %B %Y").capitalize()
     lines = [f"🧭 *Job Alert — {len(jobs)} nouvelle(s) offre(s)*", f"📅 {date_str}", ""]
@@ -95,16 +99,22 @@ def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict
             lines.append(f"{i}. [{escape_md(label, link=True)}]({j.url}){pct}{via}")
     else:
         lines.append("Aucune nouvelle offre aujourd'hui.")
-    lines += ["", f"🔎 {n_companies} entreprise(s) vérifiée(s)"]
+    if later:
+        lines.append(f"➕ {later} autre(s) offre(s), envoyée(s) les prochaines nuits")
+    lines += ["", f"🔎 {n_companies} entreprise(s) vérifiée(s)" + (f", dont {unreadable} illisible(s) cette nuit" if unreadable else "")]
     for s in sites:
         if not s.errors or s.total:
             detail = s.note if s.note and not s.total else f"{s.total} offre(s), {len(s.relevant)} pertinente(s)"
             lines.append(f"📬 {s.label} : {escape_md(detail)}")
-    if added:
-        lines.append(f"🌱 {len(added)} entreprise(s) ajoutée(s) à l'essai (/remove <nom> pour la retirer) :")
-        lines += [f"• {escape_md(name)} — {escape_md(source)}, {n} offre(s) pertinente(s)" for name, source, n in added]
+    for by_ai, what in ((False, "gratuite(s)"), (True, "sans accès gratuit, lue(s) par l'IA")):
+        group = sorted((a for a in added if a[2] == by_ai), key=lambda a: -a[1])
+        hits = [f"{escape_md(name)} ({n})" for name, n, _ in group if n]
+        if group:
+            lines.append(f"🌱 {len(group)} entreprise(s) ajoutée(s), {what}" + (
+                f", dont {len(hits)} avec une offre pour toi : {', '.join(hits[:MAX_NAMES])}" if hits else "")
+                + ("…" if len(hits) > MAX_NAMES else ""))
     if expired:
-        lines.append("🍂 Retirée(s), aucune offre pour toi pendant l'essai : " + escape_md(", ".join(expired)))
+        lines.append("🍂 Retirée(s), payante(s) et sans offre pour toi depuis longtemps : " + escape_md(", ".join(expired)))
     if problems:
         lines.append("⚠️ À vérifier : " + escape_md("; ".join(problems)))
     lines += format_usage(usage)

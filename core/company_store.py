@@ -18,7 +18,7 @@ from core import DATA_DIR
 
 JSON_PATH = os.path.join(DATA_DIR, "companies.json")
 LOCK_PATH = os.path.join(DATA_DIR, ".companies.lock")
-AUTO = "auto"            # `added_by` d'une entreprise ajoutée à l'essai par le bot
+AUTO = "auto"            # `added_by` d'une entreprise ajoutée par le bot
 
 
 def normalize_url(url: str) -> str:
@@ -182,10 +182,12 @@ def record_check(company: dict, status: str, error: str | None, jobs_total: int,
 
 
 def trial_over(company: dict, days: int) -> bool:
-    """Entreprise ajoutée par le bot et sans AUCUNE offre pertinente depuis `days`
-    jours, quelle que soit la façon de la lire (API ou IA). Une entreprise ajoutée par
-    l'utilisateur n'est jamais concernée ; une panne ou une lecture reportée ne prouve rien."""
+    """Entreprise ajoutée par le bot, sans accès gratuit et sans AUCUNE offre pertinente
+    depuis `days` jours. Jamais concernées : celles de l'utilisateur, et celles qui se
+    lisent gratuitement (les surveiller ne coûte rien). Une panne ne prouve rien, sauf si
+    elle se répète aussi longtemps ; une lecture reportée ne compte pas."""
     s = company["stats"]
-    if company["added_by"] != AUTO or s["last_status"] == "error":
+    if company["added_by"] != AUTO or company["ats"] or (
+            s["last_status"] == "error" and s["consecutive_errors"] < days):
         return False
     return date.fromisoformat(s["last_hit_at"] or company["added_at"]) <= date.today() - timedelta(days=days)

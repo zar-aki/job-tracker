@@ -15,7 +15,7 @@ from core import company_store as store
 from core import leads_store as leads
 from core.models import Job
 from discovery import discover_companies
-from match import filter_jobs
+from match import convincing, filter_jobs, title_matches
 
 JOBSITES = SITES                   # sites d'emploi {clé: nom}, pour l'interface
 READ_AGAIN_DAYS = 7                # page lue par l'IA sans rien donner : lecture garantie une fois par semaine
@@ -29,7 +29,7 @@ class Outcome:
     ai_cost: float = 0.0
     ai_located: bool = False       # API trouvée par la recherche IA ponctuelle
     postponed: bool = False        # lecture par l'IA reportée faute de budget
-    kept: bool = False             # /add d'une entreprise à l'essai : gardée définitivement
+    kept: bool = False             # /add d'une entreprise trouvée par le bot : gardée définitivement
 
 
 def queries_for(cfg: dict) -> list[str]:
@@ -56,8 +56,11 @@ def _upgrade_due(company: dict, res: CheckResult, retry_days: int) -> bool:
 
 
 def judge(company: dict, res: CheckResult, cfg: dict) -> list[Job]:
-    """Offres du relevé qui correspondent au profil."""
+    """Offres du relevé qui correspondent au profil (critère plus strict pour une
+    entreprise ajoutée par le bot)."""
     relevant = filter_jobs(res.jobs, cfg) if res.status == "ok" else []
+    if company["added_by"] == store.AUTO:
+        relevant = [j for j in relevant if convincing(j, cfg)]
     for j in relevant:
         j.company = j.company or company["name"]
     return relevant
@@ -145,13 +148,24 @@ def read_by_ai(company: dict, out: Outcome, cfg: dict) -> Outcome:
     return out
 
 
+def _recent(day: str | None, days: int) -> bool:
+    return bool(day) and date.fromisoformat(day) > date.today() - timedelta(days=days)
+
+
+def worth_paying(company: dict, out: Outcome, cfg: dict) -> bool:
+    """Mérite-t-elle une dépense (IA) ou un navigateur pour être mieux lue ? Toujours si
+    l'utilisateur l'a ajoutée. Ajoutée par le bot : si elle a donné une offre récemment,
+    ou si elle en a une au bon titre dont il ne manque que le lieu."""
+    if company["added_by"] != store.AUTO or _recent(company["stats"]["last_hit_at"], cfg["discovery"]["trial_days"]):
+        return True
+    return any(not j.location.strip() and title_matches(j, cfg) for j in out.result.jobs)
+
+
 def reading_first(company: dict, days: int) -> bool:
     """La lecture payante de cette page passe-t-elle avant la recherche de nouvelles
     entreprises ? Oui si elle a donné une offre pertinente depuis `days` jours, si elle
     n'a jamais été lue, ou pas depuis une semaine. Sinon elle passe après."""
-    def recent(day: str | None, n: int) -> bool:
-        return bool(day) and date.fromisoformat(day) > date.today() - timedelta(days=n)
-    return recent(company["stats"]["last_hit_at"], days) or not recent(company.get("ai_read"), READ_AGAIN_DAYS)
+    return _recent(company["stats"]["last_hit_at"], days) or not _recent(company.get("ai_read"), READ_AGAIN_DAYS)
 
 
 def jobsite_refusal(url: str) -> str | None:
@@ -245,9 +259,11 @@ def api_label(outcome_or_type) -> str:
 
 def record(company: dict, out: Outcome):
     """Reporte le résultat d'un contrôle sur la fiche de l'entreprise."""
-    res = out.result
+    res, errors = out.result, company["stats"]["consecutive_errors"]
     store.record_check(company, res.status, res.error, len(res.jobs), len(out.relevant), res.board,
                        res.ai_locate, res.upgrade, res.ai_read)
+    if out.postponed:
+        company["stats"]["consecutive_errors"] = errors      # pas une panne
 
 
 def remove_company(ref: str) -> dict | None:
@@ -262,7 +278,7 @@ def add_company(url: str, name: str | None, cfg: dict, http: Http,
                 added_by: str = "telegram") -> tuple[dict, Outcome, bool]:
     """Crée l'entreprise, la contrôle aussitôt (aperçu) puis l'enregistre.
     Retourne (entreprise, résultat du contrôle, créée ?) — False si déjà suivie
-    (à l'essai : elle est alors gardée définitivement)."""
+    (par le bot : elle est alors gardée définitivement)."""
     company = store.new_company(url, name, added_by=added_by)
     outcome = evaluate(company, cfg, http)
     record(company, outcome)

@@ -64,7 +64,7 @@ def cmd_add(args: str, cfg: dict, http) -> str:
         head = f"*{escape_md(company['name'])}*"
         if not created:
             out.append(f"ℹ️ {head} est déjà suivie" + (
-                " à l'essai : elle est maintenant gardée définitivement." if outcome.kept else "."))
+                " par le bot : elle est maintenant gardée définitivement." if outcome.kept else "."))
             continue
         if res.status == "error":
             out.append(f"⚠️ {head} ajoutée, mais la vérification a échoué : {escape_md(res.error or '')}. "
@@ -94,16 +94,20 @@ def cmd_list(args: str, cfg: dict, http) -> str:
              for s, channels in service.jobsite_channels(cfg).items()]
     if not companies:
         return "\n".join(["Aucune entreprise suivie. Envoie une URL de page carrières."] + sites)
-    lines = [f"*{len(companies)} entreprise(s) suivie(s)*"]
+    lines, quiet = [f"*{len(companies)} entreprise(s) suivie(s)*"], 0
     for i, c in enumerate(companies, 1):
         s = c["stats"]
+        if c["added_by"] == store.AUTO and not s["jobs_relevant"]:
+            quiet += 1
+            continue
         api = service.api_label(c["ats"]["type"] if c.get("ats") else None)
         detail = f"{api}, {s['jobs_relevant']} pertinente(s)" if s["last_status"] == "ok" \
             else (s["last_error"] or "pas encore vérifiée")
         trial = " 🌱" if c["added_by"] == store.AUTO else ""
         lines.append(f"{i}. {STATUS_ICON.get(s['last_status'], '⏳')} {escape_md(c['name'])}{trial} — {escape_md(detail)}")
     if any(c["added_by"] == store.AUTO for c in companies):
-        lines.append("🌱 = ajoutée à l'essai par le bot")
+        lines.append("🌱 = ajoutée par le bot" + (
+            f" ; {quiet} autre(s) surveillée(s), sans offre pour toi en ce moment" if quiet else ""))
     return "\n".join(lines + sites)
 
 

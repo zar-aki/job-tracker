@@ -47,11 +47,11 @@ Schéma de l'ordre des tentatives et de leur coût : [`docs/strategie_recuperati
    L'ordre suit la **qualité d'abord, le coût ensuite**.
 3. **LinkedIn et Indeed**, si activés (`collect.jobsites`) : lit les alertes e-mail reçues et interroge le
    connecteur Indeed (voir plus bas).
-4. **Élargit** la liste avec de nouvelles entreprises, à l'essai (voir ci-dessous).
+4. **Élargit** la liste avec de nouvelles entreprises (voir ci-dessous).
 5. Filtre localement (mots-clés, exclusions, lieu — `match/matcher.py`, sans IA),
    déduplique contre `data/jobs_seen.csv`, envoie les nouveautés sur Telegram.
 
-Le message liste aussi les entreprises ajoutées à l'essai ou retirées, et les sources en échec.
+Le message liste aussi les entreprises ajoutées ou retirées par le bot, et les sources en échec.
 
 ## Budget et élargissement (`pipeline/widen.py`)
 
@@ -66,27 +66,33 @@ alors que trouver son API ne se paie qu'une fois. Le budget du run
 4. **nouvelles entreprises**, avec ce qui reste ;
 5. lecture par l'IA des autres pages sans API.
 
-Plus la liste est gratuite, plus l'élargissement a de budget. Il va du gratuit vers le payant et
-s'arrête à 5 ajouts par nuit :
+**Les entreprises gratuites sont toutes lues chaque nuit**, sans limite de nombre : celles de ta
+liste et celles que le bot ajoute lui-même, à commencer par un catalogue de 268 entreprises déjà
+lues sans IA par le banc d'essai. Il les garde même sans offre pour toi ce soir : les surveiller ne
+coûte rien, et une offre peut paraître demain. La première nuit est longue (il faut
+trouver l'accès de chacune), les suivantes non.
 
-- 20 essais **gratuits** : pistes en attente, employeurs vus dans les offres LinkedIn / Indeed
-  (si ces sites sont activés), puis catalogue de 268 entreprises déjà lues sans IA par le banc d'essai ;
-- recherche IA de l'API des pistes sérieuses qui n'en ont pas de reconnue ;
-- recherche web de nouveaux employeurs, qui demande autant de noms que le reste du budget
-  permet d'en identifier (11 avec 2 $, aucun sous 0,45 $) ;
-- pages restées sans API : lues une fois par l'IA (0,25 $ au plus).
+**Les entreprises payantes** (sans API, lues par l'IA) sont choisies :
 
-Une entreprise n'est ajoutée que si au moins une de ses offres correspond par son **titre** et son
-**lieu**. Un accès gratuit n'est **pas** exigé : si seule l'IA peut la lire et y trouve une offre, elle
-entre aussi, elle est relue chaque nuit parmi les pages utiles (étape 3), et son API est recherchée à
-nouveau tous les 30 jours. Le récapitulatif l'annonce (🌱) ; `/remove` la retire
-et elle n'est plus jamais reproposée. **À l'essai** : elle est retirée si elle n'a **aucune** offre
-pertinente pendant 30 jours. Ne sont jamais retirées les entreprises que tu as ajoutées, ni celles
-qui donnent des offres, même si l'IA doit les lire et qu'aucun accès gratuit n'est jamais trouvé. `/add` avec
-l'adresse d'une entreprise à l'essai la garde définitivement.
+- d'où viennent-elles : tes ajouts, les employeurs vus dans les offres LinkedIn / Indeed (si ces sites
+  sont activés), et une recherche web qui demande autant de noms que le reste du budget permet
+  d'en identifier (11 avec 2 $, aucun sous 0,45 $) ;
+- on cherche d'abord leur API : si elle est trouvée, elles deviennent gratuites ;
+- sinon l'IA lit leur page une fois (0,25 $ au plus) : elles n'entrent que si elle y trouve une
+  offre pour toi, 5 par nuit au plus. Leur API est recherchée à nouveau tous les 30 jours ;
+- ajoutée par le bot et sans **aucune** offre depuis 30 jours : retirée, et réessayée après 90 jours.
+  Tant qu'elle donne des offres, elle reste, même si aucun accès gratuit n'est jamais trouvé.
 
-`discovery.auto: false` désactive tout l'élargissement. `--no-ai` et `--dry-run` n'utilisent que
-les essais gratuits ; `--only` n'élargit pas.
+Tes propres entreprises ne sont jamais retirées. `/remove` retire une entreprise du bot et elle
+n'est plus jamais reproposée ; `/add` avec son adresse la garde définitivement.
+
+Pour les entreprises ajoutées par le bot, seules comptent les offres dont le **titre** correspond et
+dont le **lieu** cite une de tes villes ou un de tes pays. Dans le message, tes entreprises passent
+d'abord, puis LinkedIn / Indeed, puis celles du bot ; au-delà de `pipeline.max_results_per_run`,
+les offres restantes arrivent les nuits suivantes.
+
+`discovery.auto: false` désactive tout l'élargissement. `--no-ai` se limite aux entreprises
+gratuites ; `--dry-run` et `--only` n'élargissent pas.
 
 ## Ajouter des entreprises
 
@@ -96,7 +102,7 @@ les essais gratuits ; `--only` n'élargit pas.
 |---|---|
 | `/add <url> [nom]` | ajoute la page, détecte l'API, renvoie un aperçu immédiat (l'adresse peut aussi être directement celle de l'ATS : `https://x.wd5.myworkdayjobs.com/Site`, `boards.greenhouse.io/x`… — utile quand la page carrières n'est pas reconnue) |
 | `/remove <n°\|nom\|url>` | retire une entreprise, qui ne sera plus reproposée |
-| `/list` | liste numérotée avec état (✅ ok, ⚠️ erreur, ❓ non supportée ; 🌱 à l'essai) |
+| `/list` | liste numérotée avec état (✅ ok, ⚠️ erreur, ❓ non supportée) ; 🌱 : ajoutée par le bot, affichée seulement si elle a une offre pour toi |
 | `/check <n°\|nom>` | offres pertinentes de cette entreprise maintenant ; aussi `/check linkedin`, `/check indeed` |
 | `/discover` | propose de nouvelles entreprises (recherche web par IA, budget `discovery.max_budget_usd`) ; chaque page proposée est vérifiée (API reconnue ?) et livrée avec sa commande `/add` prête à copier — cette commande n'ajoute rien elle-même |
 
@@ -420,7 +426,7 @@ python3 -m unittest discover -s . -t .             # tests (sans réseau)
 | `core/models.py` | Modèle `Job` partagé |
 | `pipeline/widen.py` | Élargissement automatique |
 | `core/company_store.py` | Liste d'entreprises (verrou de fichier) |
-| `core/leads_store.py` | Entreprises déjà essayées ou refusées (`data/leads.json`) |
+| `core/leads_store.py` | Entreprises déjà écartées ou en attente (`data/leads.json`) |
 | `core/seen_jobs.py`, `core/config.py`, `core/claude_query.py` | Offres déjà vues, config, appel `claude -p` |
 | `discovery/ai_search.py` | Suggestions d'entreprises par recherche web |
 | `discovery/catalog.py` | Catalogue gratuit, tiré du banc d'essai |

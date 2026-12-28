@@ -93,7 +93,7 @@ def main():
     def result(c):
         return outcomes[c["url"]].result
     for c in sorted(companies, key=lambda c: (bool(result(c).jobs), c["added_by"] == store.AUTO)):
-        if result(c).needs_ai or result(c).weak or result(c).upgradable:
+        if (result(c).needs_ai or result(c).weak or result(c).upgradable) and service.worth_paying(c, outcomes[c["url"]], cfg):
             out = outcomes[c["url"]] = service.evaluate(c, cfg, http, allow_ai, True, allow_reading=False)
             if out.result.learned:
                 logging.info(f"{c['name']}: recette apprise par navigateur")
@@ -106,7 +106,8 @@ def main():
             if out.postponed and tell_if_postponed:
                 claude_query.postpone(c["name"])
             logging.info(f"{c['name']}: repli IA, " + (out.result.error if out.postponed else f"coût ${out.ai_cost:.3f}"))
-    to_read = [c for c in companies if allow_ai and service.needs_reading(outcomes[c["url"]], cfg)]
+    to_read = [c for c in companies if allow_ai and service.needs_reading(outcomes[c["url"]], cfg)
+               and service.worth_paying(c, outcomes[c["url"]], cfg)]
     first = [c for c in to_read if args.only or service.reading_first(c, cfg["discovery"]["trial_days"])]
     # si le budget ne suffit pas à toutes : celles de l'utilisateur d'abord, puis celles qui
     # ont déjà donné des offres, puis les plus anciennement lues (chacune son tour)
@@ -114,11 +115,11 @@ def main():
     read(first, True)
 
     added, wide_error = [], None
-    if not args.only:
+    if not args.only and not args.dry_run:      # --dry-run n'enregistre rien : tout serait à refaire
         for c in companies:            # API trouvées ce soir : évite d'ajouter deux fois le même tableau
             c["ats"] = result(c).board or c["ats"]
-        try:                           # --dry-run n'enregistre rien : pas de recherche payante pour rien
-            w = widen(cfg, http, companies, sites, allow_paid=allow_ai and not args.dry_run, save=not args.dry_run)
+        try:
+            w = widen(cfg, http, companies, sites, allow_paid=allow_ai)
             added, wide_error = w.added, w.error
         except Exception as e:
             logging.exception("élargissement interrompu")
@@ -128,7 +129,8 @@ def main():
     companies = companies + [c for c, _ in added]
 
     seen = load_seen()
-    new_jobs, problems = [], []
+    mine, from_sites, from_auto, problems = [], [], [], []
+    n_fresh = unreadable = 0
     for c in companies:
         out = outcomes[c["url"]]
         res = out.result
@@ -138,12 +140,18 @@ def main():
             if not seen.known(j):
                 seen.add(j)
                 fresh.append(j)
-        new_jobs += fresh[: p["max_results_per_source"]]
+        auto = c["added_by"] == store.AUTO
+        fresh.sort(key=lambda j: -j.score)
+        (from_auto if auto else mine).extend(fresh[: p["max_results_per_source"]])
+        n_fresh += len(fresh)
         logging.info(f"{c['name']}: {res.status}, {len(res.jobs)} offre(s), "
                      f"{len(out.relevant)} pertinente(s), {len(fresh)} nouvelle(s)"
                      + (f" ({res.error})" if res.error else ""))
         if res.status != "ok" and not out.postponed:      # reportée : déjà dite avec le coût du run
-            problems.append(f"{c['name']} ({res.error})")
+            if auto:
+                unreadable += 1                           # sur des centaines, toujours quelques pannes
+            else:
+                problems.append(f"{c['name']} ({res.error})")
     if wide_error:
         problems.append(f"Recherche de nouvelles entreprises ({wide_error})")
 
@@ -154,17 +162,22 @@ def main():
             if not seen.known(j, jobsite=True):
                 seen.add(j, jobsite=True)
                 fresh.append(j)
-        new_jobs += fresh[: p["max_results_per_jobsite"]]
+        from_sites += fresh[: p["max_results_per_jobsite"]]
+        n_fresh += len(fresh)
         logging.info(f"{s.label}: {s.total} offre(s), {len(s.relevant)} pertinente(s), {len(fresh)} nouvelle(s)")
         problems += [f"{s.label} ({e})" for e in s.errors]
 
-    new_jobs = new_jobs[: p["max_results_per_run"]]
+    # Les entreprises de l'utilisateur d'abord, puis ses sites d'emploi, puis celles du bot.
+    # Ce qui dépasse n'est pas noté comme vu : envoyé les nuits suivantes.
+    from_auto.sort(key=lambda j: -j.score)
+    new_jobs = (mine + from_sites + from_auto)[: p["max_results_per_run"]]
     usage = claude_query.run_usage()
     logging.info(f"Coût IA du run : ${usage['spent']:.2f} ({', '.join(usage['models']) or 'aucun modèle'})"
                  + (f", reporté (plafond) : {', '.join(usage['skipped'])}" if usage["skipped"] else ""))
 
+    extra = {"later": n_fresh - len(new_jobs), "unreadable": unreadable}
     if args.dry_run:
-        print(format_digest(new_jobs, len(companies), problems, usage, sites, describe(added)))
+        print(format_digest(new_jobs, len(companies), problems, usage, sites, **extra))
         return
 
     def apply(all_companies):  # relecture sous verrou : /add concurrents préservés
@@ -183,16 +196,11 @@ def main():
     for c in expired:
         logging.info(f"{c['name']}: essai terminé sans aucune offre, retirée")
         leads.remember(c["name"], c["url"], leads.EXPIRED)
-    send_telegram(format_digest(new_jobs, len(companies), problems, usage, sites, describe(added),
-                                [c["name"] for c in expired]))
+    send_telegram(format_digest(new_jobs, len(companies), problems, usage, sites,
+                                [(c["name"], len(out.relevant), out.ai_used) for c, out in added],
+                                [c["name"] for c in expired], **extra))
     if new_jobs:
         append_jobs(new_jobs)
-
-
-def describe(added) -> list[tuple[str, str, int]]:
-    """Entreprises ajoutées à l'essai, pour le récapitulatif : (nom, source, offres pertinentes)."""
-    return [(c["name"], "lue par l'IA, pas encore d'accès gratuit" if out.ai_used else service.api_label(out),
-             len(out.relevant)) for c, out in added]
 
 
 def run():

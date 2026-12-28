@@ -1,26 +1,25 @@
 """Élargissement automatique : ajoute de nouvelles entreprises à la liste suivie.
 
-Une entreprise n'entre que si au moins une de ses offres correspond au profil, dans la
-zone. On cherche d'abord à la lire SANS IA ; si c'est impossible, l'IA lit sa page, et
-l'entreprise entre quand même si elle y trouve une offre : elle passe alors dans les
-lectures quotidiennes prioritaires (service.reading_first), et son API est recherchée à
-nouveau tous les `ai_locate_retry_days`. Elle est à l'essai : sans AUCUNE offre pendant
-`discovery.trial_days` jours, elle est retirée (core/company_store.trial_over).
+Une entreprise qui se lit GRATUITEMENT est ajoutée sans condition et lue chaque nuit :
+la surveiller ne coûte rien, et une offre peut paraître demain. Sinon, l'IA lit sa page,
+et l'entreprise n'entre que si elle y trouve une offre pour le profil ; elle est relue
+tant qu'elle en donne, et retirée après `discovery.trial_days` jours sans aucune offre
+(core/company_store.trial_over). Son API est recherchée à nouveau tous les
+`ai_locate_retry_days`.
 
 Du gratuit vers le payant, avec ce qui reste du budget du run :
-  1. pistes en attente, employeurs vus dans les alertes LinkedIn / Indeed, puis
-     catalogue : API cherchée sans IA ;
-  2. pistes prometteuses sans API reconnue : recherche IA de l'API (payée une fois) ;
+  1. catalogue entier (la première nuit surtout : ensuite, il est déjà suivi), pistes en
+     attente et employeurs vus dans les alertes LinkedIn / Indeed : API cherchée sans IA ;
+  2. pistes sans API reconnue : recherche IA de l'API (payée une fois) ;
   3. pages restées sans API : lues une fois par l'IA ;
   4. recherche web de nouveaux employeurs, dimensionnée pour que le reste du budget
-     suffise à identifier l'API de chacun, puis mêmes étapes 1 à 3.
-On s'arrête dès que `max_added_per_run` entreprises sont ajoutées."""
+     suffise à identifier l'API de chacun, puis mêmes étapes 1 à 3."""
 from __future__ import annotations
 
 import logging
 import re
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -32,7 +31,7 @@ from core import claude_query
 from core import company_store as store
 from core import leads_store as leads
 from discovery import catalog, discover_companies
-from match import convincing, in_zone
+from match import in_zone
 from pipeline import service
 from pipeline.service import Outcome, SiteOutcome
 
@@ -56,9 +55,9 @@ class Widening:
 
 
 def widen(cfg: dict, http: Http, companies: list[dict], sites: list[SiteOutcome] = (),
-          allow_paid: bool = True, save: bool = True) -> Widening:
-    """`save=False` (--dry-run) : rien n'est enregistré."""
-    w = _Widener(cfg, http, companies, allow_paid, save)
+          allow_paid: bool = True) -> Widening:
+    """Chaque ajout et chaque résultat sont enregistrés aussitôt."""
+    w = _Widener(cfg, http, companies, allow_paid)
     if cfg["discovery"]["auto"]:
         w.process(w.free_candidates(sites))
         w.read_waiting()
@@ -68,9 +67,14 @@ def widen(cfg: dict, http: Http, companies: list[dict], sites: list[SiteOutcome]
     return w.result
 
 
+def is_free(out: Outcome | None) -> bool:
+    """Offres lisibles sans IA ? (Une source générique vide ne prouve pas qu'on sait la lire.)"""
+    return bool(out and out.result.status == "ok" and out.result.board and not out.result.weak)
+
+
 class _Widener:
-    def __init__(self, cfg, http, companies, allow_paid, save):
-        self.cfg, self.http, self.save = cfg, http, save
+    def __init__(self, cfg, http, companies, allow_paid):
+        self.cfg, self.http = cfg, http
         self.d = cfg["discovery"]
         self.locate_budget = cfg["collect"]["ai_locate_budget_usd"]
         self.paid = allow_paid                  # devient faux si l'IA ne répond plus
@@ -104,23 +108,28 @@ class _Widener:
         seen = Counter(j.company.strip() for s in sites for j in s.relevant)
         employers = [Candidate(n, None, "site d'emploi") for n, _ in seen.most_common()
                      if len(n) > 1 and not _ANONYMOUS.search(n)]
-        out: list[Candidate] = []
-        # sans budget, les pistes en attente d'une recherche payante n'avanceraient pas ;
-        # sinon elles laissent toujours la moitié des essais aux nouvelles
-        sources = [(waiting, tries // 2 if self.paid else 0), (employers, tries),
-                   ([Candidate(r["name"], r["url"], CATALOG) for r in catalog(self.cfg["location"]["countries"])], tries)]
-        for source, limit in sources:
+        found: list[Candidate] = []
+
+        def keep(source, limit):
+            n = 0
             for cand in source:
-                if len(out) >= limit:
+                if n >= limit:
                     break
-                if not self.known(cand.name, cand.url) and not any(same_name(cand.name, o.name) for o in out):
-                    out.append(cand)
-        return out
+                if not self.known(cand.name, cand.url) and not any(same_name(cand.name, o.name) for o in found):
+                    found.append(cand)
+                    n += 1
+        # Une piste connue par son seul nom coûte des dizaines de requêtes : nombre limité par
+        # nuit. Celles en attente d'une recherche payante n'avanceraient pas sans budget, et
+        # laissent toujours la moitié des essais aux nouvelles.
+        keep(waiting, tries // 2 if self.paid else 0)
+        keep(employers, tries - len(found))
+        keep((Candidate(r["name"], r["url"], CATALOG) for r in catalog(self.cfg["location"]["countries"])), float("inf"))
+        return found
 
     def web_search(self) -> list[Candidate]:
         """Recherche web payante : autant de noms que le reste du budget permet d'en identifier."""
         budget = self.d["max_budget_usd"]
-        if not self.paid or self.full() or not claude_query.can_afford(budget):
+        if not self.paid or not claude_query.can_afford(budget):
             return []
         wanted = MAX_SUGGESTIONS
         if self.can_locate:
@@ -137,25 +146,27 @@ class _Widener:
     # --- essais --------------------------------------------------------------------
 
     def full(self) -> bool:
-        return len(self.result.added) >= self.d["max_added_per_run"]
+        """Assez d'entreprises payantes ajoutées ce soir (les gratuites ne sont pas limitées)."""
+        return sum(out.ai_used for _, out in self.result.added) >= self.d["max_added_per_run"]
 
     def process(self, cands: list[Candidate]):
         if not cands:
             return
         self.result.tried += len(cands)
-        with ThreadPoolExecutor(max_workers=self.cfg["pipeline"]["max_workers"]) as pool:
-            trials = list(pool.map(self.try_free, cands))
-        self.checked.update({t[0].url: t for t in trials if t[0].url})
         to_locate = []
-        for cand, company, out in sorted(trials, key=lambda t: -self.matching(t[2])):
-            if self.matching(out):
-                self.add(cand, company, out)
-            elif out and out.result.status == "error" and not out.result.blocked:
-                self.remember(cand, leads.ERROR)
-            elif (not out or out.result.upgradable) and (cand.origin != CATALOG or (out and out.relevant)):
-                to_locate.append(cand)          # pas d'accès direct reconnu, mais piste sérieuse
-            else:
-                self.remember(cand, leads.NOTHING)
+        with ThreadPoolExecutor(max_workers=self.cfg["pipeline"]["max_workers"]) as pool:
+            # enregistrées une à une : une première nuit interrompue reprend où elle en était
+            for future in as_completed([pool.submit(self.try_free, c) for c in cands]):
+                cand, company, out = future.result()
+                self.checked[cand.url] = (cand, company, out)
+                if is_free(out):
+                    self.add(cand, company, out)
+                elif out and out.result.status == "error" and not out.result.blocked:
+                    self.remember(cand, leads.ERROR)
+                elif cand.origin == CATALOG:        # n'est plus lisible gratuitement
+                    self.remember(cand, leads.NOTHING)
+                else:
+                    to_locate.append(cand)
         order = [c.name for c in cands]         # pistes en attente et employeurs vus d'abord
         for cand in sorted(to_locate, key=lambda c: order.index(c.name)):
             self.locate(cand)
@@ -176,17 +187,11 @@ class _Widener:
             logging.warning(f"Élargissement : {cand.name} ignorée ({e.__class__.__name__}: {e})")
             return cand, None, Outcome(CheckResult(status="error", error=str(e)))
 
-    def matching(self, out: Outcome | None) -> int:
-        """Nombre d'offres qui justifient l'ajout : lues sans IA, titre et lieu convaincants."""
-        if not out or out.result.status != "ok" or not out.result.board:
-            return 0
-        return sum(convincing(j, self.cfg) for j in out.relevant)
-
     def locate(self, cand: Candidate):
         """Recherche IA de l'API, si le budget la couvre ; sinon la piste attend."""
         if not self.can_locate:
             return self.wait_for_reading(cand)
-        if not self.paid or self.full() or not claude_query.can_afford(self.locate_budget):
+        if not self.paid or not claude_query.can_afford(self.locate_budget):
             return self.remember(cand, leads.PENDING)
         loc = ai_locate.locate(cand.name, cand.url, self.cfg, self.http, service.queries_for(self.cfg))
         if not loc.attempted:                   # IA indisponible : inutile d'insister ce soir
@@ -202,11 +207,7 @@ class _Widener:
             return self.remember(found, leads.ERROR)
         company = store.new_company(loc.url, cand.name, store.AUTO)
         res = CheckResult(jobs=loc.jobs, board=loc.board.to_dict(), ai_locate=ai_locate.stamp(loc))
-        out = Outcome(res, service.judge(company, res, self.cfg), ai_cost=loc.cost, ai_located=True)
-        if self.matching(out):
-            self.add(found, company, out)
-        else:
-            self.remember(found, leads.NOTHING)
+        self.add(found, company, Outcome(res, service.judge(company, res, self.cfg), ai_cost=loc.cost, ai_located=True))
 
     def wait_for_reading(self, cand: Candidate):
         if not self.can_read or not cand.url:
@@ -223,7 +224,7 @@ class _Widener:
 
     def read(self, cand: Candidate):
         _, company, out = self.checked.get(cand.url) or self.try_free(cand)
-        if self.matching(out):                  # lisible sans IA depuis
+        if is_free(out):                        # devenue lisible gratuitement depuis
             return self.add(cand, company, out)
         if not company or not out.result.needs_ai:
             return self.remember(cand, leads.NO_API)        # page qui refuse les robots : pas de lecture
@@ -245,17 +246,14 @@ class _Widener:
         board = out.result.board
         if any(c["url"] == company["url"] or (board and c.get("ats") == board) for c in self.followed):
             return self.remember(cand, leads.NOTHING)       # même tableau d'offres qu'une entreprise suivie
-        if self.full():
-            return self.remember(Candidate(cand.name, company["url"], cand.origin), leads.PENDING)
         service.record(company, out)
-        if self.save and not store.mutate(lambda cs: store.add_company_obj(cs, company))[1]:
+        if not store.mutate(lambda cs: store.add_company_obj(cs, company))[1]:
             return
-        logging.info(f"Élargissement : {company['name']} ajoutée à l'essai ({cand.origin}, "
+        logging.info(f"Élargissement : {company['name']} ajoutée ({cand.origin}, "
                      f"{service.api_label(out)}, {len(out.relevant)} offre(s) pertinente(s))")
         self.followed.append(company)
         self.result.added.append((company, out))
 
     def remember(self, cand: Candidate, status: str):
         self.closed.append({"name": cand.name, "url": cand.url, "status": status})     # pas deux fois ce soir
-        if self.save:
-            leads.remember(cand.name, cand.url, status)
+        leads.remember(cand.name, cand.url, status)

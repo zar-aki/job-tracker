@@ -72,12 +72,16 @@ def location_ok(job: Job, location_cfg: dict, keep_unknown: bool = True) -> bool
     return any(contains(loc, c) for c in cities)
 
 
+def title_matches(job: Job, cfg: dict) -> bool:
+    return keyword_score(Job(job.title, job.url), cfg["profile"].get("keywords", [])) >= cfg["match"]["strictness"]
+
+
 def convincing(job: Job, cfg: dict) -> bool:
-    """Offre retenue qui suffit à ajouter une entreprise sans demander : le TITRE
-    correspond (un mot-clé cité dans la description ne prouve rien : « HR Business
-    Partner » d'une société de cloud) et le lieu est sûr."""
-    title_only = keyword_score(Job(job.title, job.url), cfg["profile"].get("keywords", []))
-    return title_only >= cfg["match"]["strictness"] and in_zone(job, cfg["location"])
+    """Critère des entreprises ajoutées par le bot, plus strict que `filter_jobs` : le
+    TITRE correspond (un mot-clé cité dans la description ne prouve rien : « HR Business
+    Partner » d'une société de cloud) et le lieu est sûr. Sans cela, des centaines
+    d'entreprises surveillées noieraient les bonnes offres."""
+    return title_matches(job, cfg) and in_zone(job, cfg["location"])
 
 
 def in_zone(job: Job, location_cfg: dict) -> bool:

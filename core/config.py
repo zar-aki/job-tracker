@@ -30,10 +30,10 @@ DEFAULTS: dict = {
     "companies": [],
     # Module 1 — découverte : élargissement automatique (pipeline/widen.py) et /discover
     "discovery": {
-        "auto": True,                  # ajoute seul, à l'essai, de nouvelles entreprises
-        "tries_per_run": 20,           # entreprises essayées gratuitement par run
-        "max_added_per_run": 5,        # entreprises ajoutées au plus par run
-        "trial_days": 30,              # sans aucune offre pendant ce délai : retirée (ajouts du bot seulement)
+        "auto": True,                  # ajoute seul de nouvelles entreprises ; les gratuites, toutes
+        "tries_per_run": 20,           # employeurs connus par leur seul nom (LinkedIn, Indeed) essayés par run
+        "max_added_per_run": 5,        # entreprises payantes (lues par l'IA) ajoutées au plus par run
+        "trial_days": 30,              # payante, ajoutée par le bot, sans offre pendant ce délai : retirée
         "retry_days": 90,              # délai avant de réessayer une entreprise écartée
         "max_new": 5,                  # entreprises proposées par /discover
         "max_budget_usd": 0.30,        # budget IA d'une recherche web

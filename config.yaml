@@ -35,13 +35,13 @@ companies: []
 # que ce que tu veux changer. Une clé inconnue arrête le programme avec un message.
 
 discovery:                       # 1. trouver de nouvelles entreprises
-  # Élargissement automatique : chaque nuit, le bot essaie de nouvelles entreprises,
-  # d'abord gratuitement, puis avec ce qui reste de `pipeline.max_budget_usd_run`.
+  # Élargissement automatique : le bot lit chaque nuit toutes les entreprises gratuites
+  # qu'il connaît, et en cherche d'autres avec ce qui reste de `pipeline.max_budget_usd_run`.
   # false = rien n'est ajouté ni retiré sans toi.
   auto: true
-  tries_per_run: 20              # entreprises essayées gratuitement par nuit
-  max_added_per_run: 5           # entreprises ajoutées au plus par nuit
-  trial_days: 30                 # ajoutée par le bot et sans aucune offre pendant ce délai : retirée
+  tries_per_run: 20              # employeurs vus sur LinkedIn / Indeed essayés par nuit
+  max_added_per_run: 5           # entreprises payantes (lues par l'IA) ajoutées au plus par nuit
+  trial_days: 30                 # payante, ajoutée par le bot, sans offre pendant ce délai : retirée
   max_new: 5                     # entreprises proposées par /discover
   max_budget_usd: 0.30           # budget IA d'une recherche web
 
