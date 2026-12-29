@@ -9,13 +9,15 @@ from core.countries import country_names, elsewhere
 from core.models import Job
 
 _NON_ALNUM = re.compile(r"[^\w]+", re.UNICODE)
+# « R&D », « Q & A » : un seul mot, pas deux lettres qui commenceraient n'importe quels mots
+_LETTERS = re.compile(r"\b(\w) ?& ?(\w)\b")
 
 
 def norm(s: str) -> str:
     """Casse, accents et ponctuation retirés : « Data-Engineering » et « data engineering »,
     « Montréal » et « Montreal, QC » deviennent comparables."""
     plain = "".join(c for c in unicodedata.normalize("NFKD", (s or "").casefold()) if not unicodedata.combining(c))
-    return f" {_NON_ALNUM.sub(' ', plain).strip()} "
+    return f" {_NON_ALNUM.sub(' ', _LETTERS.sub(r'\1_\2', plain)).strip()} "
 
 
 def contains(haystack_norm: str, term: str) -> bool:
