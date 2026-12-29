@@ -395,7 +395,8 @@ class Discovery(StoreFixture, unittest.TestCase):
 class Config(unittest.TestCase):
     def test_defaults_and_sections(self):
         c = build({"match": {"strictness": 0.8}})
-        self.assertEqual(c["match"], {"strictness": 0.8, "keep_unknown_location": True})
+        self.assertEqual((c["match"]["strictness"], c["match"]["keep_unknown_location"]), (0.8, True))
+        self.assertFalse(c["match"]["ai_review"]["enabled"])      # second tri désactivé par défaut
         self.assertEqual(c["pipeline"]["max_workers"], 2)
         self.assertEqual(c["collect"]["network"]["slow_domains"]["myworkdayjobs.com"], 2.0)
 

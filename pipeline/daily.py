@@ -80,7 +80,8 @@ def main(args):
     cfg = load_config()
     p = cfg["pipeline"]
     collect.configure(cfg["collect"])
-    claude_query.start_run(p["budget_collect_usd"], p["budget_discovery_usd"])
+    claude_query.start_run(p["budget_collect_usd"], p["budget_discovery_usd"],
+                           cfg["match"]["ai_review"]["budget_usd"])
     http = Http()
     restored = backup.restore(p["backup_dir"])
     store.load_companies(cfg)          # 1er lancement : liste de config.yaml, avant tout /add ou /remove
@@ -177,6 +178,12 @@ def main(args):
     companies = companies + [c for c, _ in added]
 
     seen = load_seen(p["repost_days"])
+    try:
+        judged = [outcomes[c["url"]] for c in companies if not outcomes[c["url"]].waiting] + sites
+        service.screen_offers(judged, cfg, http, seen.urls, allow_ai, save=not args.dry_run)
+    except Exception as e:                  # le tri ne doit jamais faire perdre les offres
+        logging.exception("second tri interrompu")
+        problems.append(f"Tri des offres ({e.__class__.__name__})")
     mine, from_sites, from_auto = [], [], []
     unreadable = waiting = 0
     for c in companies:

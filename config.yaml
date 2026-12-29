@@ -102,6 +102,13 @@ match:                           # 3. adéquation avec le profil
   # 1 = phrase exacte ; 0.6 = ~2 mots sur 3 ou description ; 0 = tout passe
   # (après filtres lieu et exclusions).
   strictness: 0.6
+  # Second tri, sur la description complète des offres retenues ci-dessus :
+  domain_keywords: []            # ex. ["polymer", "biomaterial"] : au moins un terme exigé
+  ai_review:                     # note de chaque offre par l'IA (consomme du quota)
+    enabled: false
+    profile: ""                  # décris le profil : diplôme, spécialité, postes refusés…
+    min_score: 60                # 0-100 : en dessous, l'offre n'est pas envoyée
+    budget_usd: 0.50             # par nuit ; au-delà, les offres restantes sont envoyées sans note
   keep_unknown_location: true    # offre sans lieu : gardée (true) ou écartée (false)
 
 pipeline:                        # orchestration et notification Telegram

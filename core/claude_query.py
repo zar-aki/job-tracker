@@ -45,21 +45,25 @@ def _extract_json(text: str):
 # config.yaml désigne les modèles par alias (haiku, sonnet) : le CLI les associe à la
 # dernière version de chaque gamme, et le modèle de secours peut prendre le relais.
 # Le modèle réel est donc relevé dans la réponse (modelUsage) et affiché.
-COLLECT, DISCOVERY = "collect", "discovery"
+COLLECT, DISCOVERY, REVIEW = "collect", "discovery", "review"
 MIN_CALL_BUDGET_USD = 0.03      # en dessous, un appel n'a pas de quoi aboutir : reporté
 # L'IA lit des pages écrites par des inconnus : elle n'a que le web. Sans `--tools`, elle
 # garderait la lecture de fichiers et les commandes, dans un dossier qui contient .env, et
 # sans `--strict-mcp-config` les connecteurs du compte. (Une question coûte aussi moins cher.)
 WEB_ONLY = ["--strict-mcp-config", "--tools", "WebSearch", "WebFetch", "--allowedTools", "WebSearch", "WebFetch"]
+# Jugement d'un texte déjà en main : aucun outil, ni fichier ni web.
+NO_TOOLS = ["--strict-mcp-config", "--tools", ""]
 CAP_REACHED = "plafond IA du run atteint (reporté au prochain run)"
 TIMED_OUT = "IA : délai dépassé"
 _run = {}
 
 
-def start_run(collect_usd: float | None = None, discovery_usd: float | None = None):
+def start_run(collect_usd: float | None = None, discovery_usd: float | None = None,
+              review_usd: float | None = None):
     """Début d'un run : remet les compteurs à zéro. Plafonds de dépense de chaque
     budget : None = pas de plafond, 0 = aucune dépense."""
-    _run.update(caps={COLLECT: collect_usd, DISCOVERY: discovery_usd}, spent={COLLECT: 0.0, DISCOVERY: 0.0},
+    _run.update(caps={COLLECT: collect_usd, DISCOVERY: discovery_usd, REVIEW: review_usd},
+                spent={COLLECT: 0.0, DISCOVERY: 0.0, REVIEW: 0.0},
                 purse=COLLECT, models=[], skipped=[])
 
 
@@ -135,13 +139,14 @@ def _account(outer: dict) -> float:
     return cost
 
 
-def _call(prompt: str, ai_cfg: dict, budget_usd: float, label: str, whole: bool = False):
+def _call(prompt: str, ai_cfg: dict, budget_usd: float, label: str, whole: bool = False,
+          tools: list[str] = WEB_ONLY):
     """Lance `claude -p`. Retourne (texte de la réponse | None, coût, erreur | None, délai dépassé).
     `whole` : reporté si le reste du run ne couvre pas tout le budget de l'appel."""
     budget = _budget(budget_usd, label, whole)
     if budget is None:
         return None, 0.0, CAP_REACHED, False
-    cmd = _command(prompt, ai_cfg, budget, "json", WEB_ONLY)
+    cmd = _command(prompt, ai_cfg, budget, "json", tools)
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=ai_cfg["timeout_seconds"],
                                 stdin=subprocess.DEVNULL)
@@ -179,6 +184,14 @@ def ask_json(prompt: str, ai_cfg: dict, budget_usd: float, label: str = "",
              whole: bool = False) -> tuple[object, float, str | None]:
     """Appel brut : (JSON de la réponse ou None, coût USD, erreur|None)."""
     text, cost, err, _ = _call(prompt, ai_cfg, budget_usd, label, whole)
+    if err:
+        return None, cost, err
+    return _extract_json(text or ""), cost, None
+
+
+def judge_json(prompt: str, ai_cfg: dict, budget_usd: float, label: str = "") -> tuple[object, float, str | None]:
+    """Comme `ask_json`, sans aucun outil : pour juger un texte fourni dans le prompt."""
+    text, cost, err, _ = _call(prompt, ai_cfg, budget_usd, label, tools=NO_TOOLS)
     if err:
         return None, cost, err
     return _extract_json(text or ""), cost, None

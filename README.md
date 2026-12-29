@@ -164,6 +164,14 @@ liste complète des offres (LinkedIn, Indeed, page lue par l'IA, liste très lon
 pas savoir si l'une a été retirée : l'offre identique n'est alors renvoyée qu'après 60 jours sans avoir
 été vue. Dans le catalogue, 232 entreprises sur 247 donnent leur liste complète.
 
+### Second tri (`match/screen.py`, facultatif)
+
+Les offres retenues et jamais envoyées sont relues en entier. `match.domain_keywords` exige un
+terme du domaine (titre ou description) ; `match.ai_review` fait noter l'offre par l'IA par
+rapport au profil, sans aucun outil, et affiche la raison sous l'offre. Une offre impossible à
+juger (description illisible, IA indisponible, budget épuisé) est envoyée. Les notes sont gardées
+dans `data/ai_reviews.json` : une offre n'est payée qu'une fois, tant que le profil ne change pas.
+
 ### Ressources
 
 Les réglages par défaut visent une **petite machine** (1 Go de mémoire).
@@ -539,6 +547,7 @@ python3 -m unittest discover -s . -t .             # tests (sans réseau)
 | `core/claude_query.py`, `core/memory.py` | Appel `claude -p`, budgets ; mémoire du processus |
 | `core/company_store.py` | Entreprises suivies (`data/companies.json`, verrou de fichier) |
 | `core/leads_store.py` | Entreprises écartées ou en attente (`data/leads.json`) |
+| `match/screen.py`, `collect/details.py` | Second tri : description complète, domaine, note de l'IA |
 | `core/seen_jobs.py` | Offres déjà envoyées, doublons (`data/jobs_seen.csv`) |
 | `core/backup.py` | Sauvegarde de chaque nuit, remise en place d'un fichier perdu |
 | `core/countries.py` | Pays cités par le lieu d'une offre |

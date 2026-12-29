@@ -105,7 +105,13 @@ DEFAULTS: dict = {
         # Pertinence minimale (0-1). Score = meilleur mot-clé, en fraction de ses mots
         # trouvés dans le TITRE ; à défaut 0.6 × cette fraction dans la description.
         "strictness": 0.6,
-        "keep_unknown_location": True,   # offre sans lieu : gardée (true) ou écartée
+        "keep_unknown_location": True,
+        # Second tri sur la description complète (match/screen.py). Vide = désactivé :
+        # sinon l'offre doit citer un de ces termes dans son titre ou sa description.
+        "domain_keywords": [],
+        # Note de chaque offre par l'IA, par rapport à `profile` (texte libre ; vide :
+        # composé depuis les réglages). Sous `min_score` (0-100), l'offre est écartée.
+        "ai_review": {"enabled": False, "profile": "", "min_score": 60, "budget_usd": 0.50, "batch_size": 8},   # offre sans lieu : gardée (true) ou écartée
     },
     # Orchestration et notification
     "pipeline": {
@@ -163,7 +169,8 @@ _FREE = {"companies", "collect.max_jobs", "collect.network.slow_domains", "disco
 # Partout ailleurs, une valeur laissée vide vaut la valeur par défaut.
 _NULLABLE = {"collect.ai_locate_retries", "pipeline.repost_days", "pipeline.budget_collect_usd",
              "pipeline.budget_discovery_usd", "pipeline.backup_dir", "ai.claude_bin", "ai.fallback_model", "ai.effort"}
-_RANGES = {"match.strictness": (0, 1), "pipeline.max_workers": (1, 32)}
+_RANGES = {"match.strictness": (0, 1), "match.ai_review.min_score": (0, 100),
+           "match.ai_review.batch_size": (1, 20), "pipeline.max_workers": (1, 32)}
 
 
 class ConfigError(ValueError):

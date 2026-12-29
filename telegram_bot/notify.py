@@ -16,7 +16,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 MAX_MESSAGE_LENGTH = 4000    # limite de Telegram : 4096, où un emoji compte double
 SEND_ATTEMPTS = 5
-BUDGETS = {"collect": "offres et accès gratuits", "discovery": "nouvelles entreprises"}
+BUDGETS = {"collect": "offres et accès gratuits", "discovery": "nouvelles entreprises", "review": "tri des offres"}
 MAX_NAMES = 15           # noms d'entreprises cités au plus dans une ligne du récapitulatif
 
 
@@ -139,7 +139,8 @@ def format_usage(usage: dict | None) -> list[str]:
         return []
     lines = [f"🤖 {escape_md(', '.join(usage.get('models') or []) or 'aucun modèle')} · ${usage.get('spent', 0):.2f}"]
     parts = [f"{BUDGETS[name]} ${spent:.2f}" + ("" if cap is None else f" sur ${cap:.2f}")
-             for name, (spent, cap) in (usage.get("budgets") or {}).items()]
+             for name, (spent, cap) in (usage.get("budgets") or {}).items()
+             if name != "review" or spent]
     if parts:
         lines.append("💰 " + " · ".join(parts))
     if usage.get("skipped"):
@@ -166,6 +167,8 @@ def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict
             pct = f" · {round(j.score * 100)}%" if j.score < 1 else ""
             via = f" · via {j.source}" if j.source in site_labels else ""
             lines.append(f"{i}. {md_link(label, j.url)}{pct}{via}")
+            if j.extra.get("review"):
+                lines.append(f"   ↳ {escape_md(j.extra['review'])}")
     else:
         lines.append("Aucune nouvelle offre aujourd'hui.")
     lines += ["", f"🔎 {n_companies} entreprise(s) vérifiée(s)" + (f", dont {unreadable} illisible(s) cette nuit" if unreadable else "")]

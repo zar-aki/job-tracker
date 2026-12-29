@@ -15,7 +15,8 @@ from core import company_store as store
 from core import leads_store as leads
 from core.models import Job
 from discovery import discover_companies
-from match import convincing, filter_jobs, title_matches
+from collect import details
+from match import convincing, filter_jobs, screen, title_matches
 
 JOBSITES = SITES                   # sites d'emploi {clé: nom}, pour l'interface
 # Page lue par l'IA (payante) : (dernière nouvelle offre il y a moins de N jours, relue tous les M jours)
@@ -305,6 +306,19 @@ def save_search(company: dict, out: Outcome):
                 live["ats"] = out.result.board
     if out.result.ai_locate:
         store.mutate(update)
+
+
+def screen_offers(outcomes: list, cfg: dict, http: Http, seen_urls: set, allow_ai: bool = True,
+                  save: bool = True):
+    """Second tri (domaine, IA) des offres pas encore envoyées ; retire les écartées de
+    chaque `relevant` (entreprises et sites d'emploi)."""
+    if not screen.enabled(cfg):
+        return
+    new = [j for out in outcomes for j in out.relevant if j.url not in seen_urls]
+    rejected = screen.screen(new, cfg, lambda j: details.description(j, http), allow_ai, save)
+    logging.info(f"Second tri : {len(new)} offre(s) examinée(s), {len(rejected)} écartée(s)")
+    for out in outcomes:
+        out.relevant = [j for j in out.relevant if j.url not in rejected]
 
 
 def remove_company(ref: str) -> dict | None:
