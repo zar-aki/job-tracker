@@ -166,12 +166,17 @@ pas savoir si l'une a été retirée : l'offre identique n'est alors renvoyée q
 
 ### Second tri (`match/screen.py`, facultatif)
 
-Les offres retenues et jamais envoyées sont relues en entier. `match.domain_keywords` exige un
-terme du domaine (titre ou description) ; `match.exclude_phrases` écarte celles dont le titre
-ou la description cite une condition rédhibitoire (nationalité, habilitation) ; `match.ai_review` fait noter l'offre par l'IA par
-rapport au profil, sans aucun outil, et affiche la raison sous l'offre. Une offre impossible à
-juger (description illisible, IA indisponible, budget épuisé) est envoyée. Les notes sont gardées
-dans `data/ai_reviews.json` : une offre n'est payée qu'une fois, tant que le profil ne change pas.
+Le premier tri porte sur le titre (`profile.exclude_keywords` exclut, `profile.keywords` exige)
+et le lieu. Les offres retenues et jamais envoyées sont ensuite relues en entier :
+
+1. **exclusion** : `match.exclude_phrases` écarte celles dont la description cite une condition
+   rédhibitoire (nationalité, habilitation) ; `match.domain_keywords`, facultatif, exige un terme ;
+2. **compatibilité** : `match.ai_review` fait noter l'offre par l'IA par rapport au profil, sans
+   aucun outil, et affiche la raison sous l'offre.
+
+Budget épuisé ou IA indisponible : les offres restantes sont gardées dans
+`data/pending_reviews.json` et notées en premier au passage suivant. Une description illisible
+est envoyée avec la mention « non évaluée ». Une offre n'est notée qu'une fois.
 
 ### Ressources
 

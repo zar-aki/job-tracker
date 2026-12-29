@@ -109,7 +109,7 @@ match:                           # 3. adéquation avec le profil
     enabled: false
     profile: ""                  # décris le profil : diplôme, spécialité, postes refusés…
     min_score: 60                # 0-100 : en dessous, l'offre n'est pas envoyée
-    budget_usd: 0.50             # par nuit ; au-delà, les offres restantes sont envoyées sans note
+    budget_usd: 0.50             # par nuit ; au-delà, les offres restantes attendent la nuit suivante
   keep_unknown_location: true    # offre sans lieu : gardée (true) ou écartée (false)
 
 pipeline:                        # orchestration et notification Telegram

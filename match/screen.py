@@ -1,11 +1,12 @@
-"""Second tri, sur la description complète, des offres retenues par le tri gratuit :
+"""Second tri, sur la description, des offres retenues sur leur titre et leur lieu :
 
-1. `match.domain_keywords` : un terme du domaine doit figurer dans le titre ou la
-   description (« scientist » seul ne dit pas de quoi) ;
-2. `match.ai_review` : une IA note l'offre par rapport au profil.
+1. exclusions : `match.exclude_phrases` (titre ou description, conditions rédhibitoires),
+   et `match.domain_keywords` s'il est renseigné (au moins un terme exigé) ;
+2. compatibilité : `match.ai_review`, une IA note l'offre par rapport au profil.
 
-Une offre qu'on ne peut pas juger (description illisible, IA indisponible, budget
-épuisé) est gardée : mieux vaut une offre de trop qu'une offre perdue."""
+Une offre que l'IA ne peut pas noter ce soir (budget épuisé, IA indisponible) est
+REPORTÉE, pas envoyée (core/review_queue). Une description illisible ne le sera pas
+davantage demain : l'offre est envoyée avec la mention « non évaluée »."""
 from __future__ import annotations
 
 import hashlib
@@ -21,6 +22,7 @@ from match.matcher import contains, norm
 
 CACHE_PATH = os.path.join(DATA_DIR, "ai_reviews.json")
 CACHE_DAYS = 90
+MAX_ATTEMPTS = 3          # réponses inexploitables avant d'envoyer l'offre sans note
 
 
 def enabled(cfg: dict) -> bool:
@@ -45,8 +47,13 @@ def profile_text(cfg: dict) -> str:
             f"À écarter : {', '.join(p['exclude_keywords'])}.")
 
 
+def _excerpt(text: str) -> str:
+    """Le début et la fin : les conditions (expérience, nationalité) sont souvent en bas."""
+    return text if len(text) <= 8000 else f"{text[:6000]} […] {text[-2000:]}"
+
+
 def _prompt(profile: str, batch: list[tuple[Job, str]]) -> str:
-    offers = [{"id": i, "titre": j.title, "lieu": j.location, "description": text}
+    offers = [{"id": i, "titre": j.title, "lieu": j.location, "description": _excerpt(text)}
               for i, (j, text) in enumerate(batch)]
     return (
         "Tu tries des offres d'emploi pour une personne. Pour chacune, note de 0 à 100 à quel point le poste "
@@ -77,16 +84,17 @@ def _save(cache: dict):
 
 
 def screen(jobs: list[Job], cfg: dict, describe: Callable[[Job], str], allow_ai: bool = True,
-           save: bool = True) -> set[str]:
-    """Retourne les adresses des offres ÉCARTÉES. Les offres notées reçoivent `score`
-    (note / 100) et `extra["review"]`. Les notes sont mémorisées tant que le profil ne
-    change pas : une offre n'est payée qu'une fois."""
+           save: bool = True) -> tuple[set[str], set[str]]:
+    """Retourne les adresses des offres (écartées, reportées). Les offres notées reçoivent
+    `score` (note / 100) et `extra["review"]`. Les décisions sont mémorisées tant que le
+    profil et les exclusions ne changent pas : une offre n'est payée qu'une fois."""
     m, review = cfg["match"], cfg["match"]["ai_review"]
-    domain, use_ai = m["domain_keywords"], review["enabled"] and allow_ai
+    domain, banned, use_ai = m["domain_keywords"], m["exclude_phrases"], review["enabled"]
     profile = profile_text(cfg)
-    key = hashlib.sha256(json.dumps([profile, m["exclude_phrases"]]).encode()).hexdigest()[:12]
+    key = hashlib.sha256(json.dumps([profile, banned, domain]).encode()).hexdigest()[:12]
     cache = _load()
     rejected: set[str] = set()
+    deferred: set[str] = set()
     todo: list[tuple[Job, str]] = []
 
     def apply(job: Job, score: int, reason: str):
@@ -95,22 +103,32 @@ def screen(jobs: list[Job], cfg: dict, describe: Callable[[Job], str], allow_ai:
             rejected.add(job.url)
             logging.info(f"Écartée par l'IA ({score}) : {job.title} — {reason}")
 
+    def remember(job: Job, **verdict):
+        cache[job.url] = {**verdict, "profile": key, "date": date.today().isoformat()}
+
     for job in {j.url: j for j in jobs}.values():
         known = cache.get(job.url)
-        if use_ai and known and known.get("profile") == key:
-            apply(job, known["score"], known["reason"])
-            continue
+        if known and known.get("profile") == key:
+            if known.get("excluded"):
+                rejected.add(job.url)
+                continue
+            if use_ai:
+                apply(job, known["score"], known["reason"])
+                continue
         text = describe(job)
-        if _mentions(f"{job.title} . {text}", m["exclude_phrases"]):
+        if _mentions(f"{job.title} . {text}", banned):
             rejected.add(job.url)
+            remember(job, excluded=True)
             logging.info(f"Écartée, condition rédhibitoire : {job.title}")
         elif domain and text and not _mentions(job.title, domain) and not _mentions(text, domain):
             rejected.add(job.url)
             logging.info(f"Écartée, hors domaine : {job.title}")
-        elif use_ai and text:
-            todo.append((job, text))
         elif not text:
             job.extra["review"] = "non évaluée : description illisible"
+        elif use_ai and not allow_ai:
+            deferred.add(job.url)
+        elif use_ai:
+            todo.append((job, text))
 
     size = review["batch_size"]
     for start in range(0, len(todo), size):
@@ -118,17 +136,32 @@ def screen(jobs: list[Job], cfg: dict, describe: Callable[[Job], str], allow_ai:
         with claude_query.purse(claude_query.REVIEW):
             data, _, error = claude_query.judge_json(_prompt(profile, batch), cfg["ai"],
                                                      claude_query.left(), label="tri des offres")
-        if error or not isinstance(data, list):
-            logging.warning(f"Tri par l'IA interrompu ({error or 'réponse illisible'}) : offres restantes gardées")
+        if error:
+            rest = todo[start:]
+            deferred.update(j.url for j, _ in rest)
+            logging.warning(f"Note par l'IA interrompue ({error}) : {len(rest)} offre(s) reportée(s)")
             break
-        for row in data:
+        noted: set[int] = set()
+        for row in data if isinstance(data, list) else []:
             try:
-                job, score = batch[int(row["id"])][0], max(0, min(100, int(row["score"])))
+                i, score = int(row["id"]), max(0, min(100, int(row["score"])))
+                if i < 0:
+                    continue
+                job = batch[i][0]
                 reason = " ".join(str(row.get("raison", "")).split())[:120]
             except (KeyError, IndexError, TypeError, ValueError):
                 continue
+            noted.add(i)
             apply(job, score, reason)
-            cache[job.url] = {"score": score, "reason": reason, "profile": key, "date": date.today().isoformat()}
-        if save:
-            _save(cache)
-    return rejected
+            remember(job, score=score, reason=reason)
+        for i, (job, _) in enumerate(batch):
+            if i in noted:
+                continue
+            job.extra["attempts"] = job.extra.get("attempts", 0) + 1
+            if job.extra["attempts"] < MAX_ATTEMPTS:
+                deferred.add(job.url)
+            else:
+                job.extra["review"] = "non évaluée : réponse de l'IA inexploitable"
+    if save:
+        _save(cache)
+    return rejected, deferred

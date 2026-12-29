@@ -308,17 +308,35 @@ def save_search(company: dict, out: Outcome):
         store.mutate(update)
 
 
-def screen_offers(outcomes: list, cfg: dict, http: Http, seen_urls: set, allow_ai: bool = True,
-                  save: bool = True):
-    """Second tri (domaine, IA) des offres pas encore envoyées ; retire les écartées de
-    chaque `relevant` (entreprises et sites d'emploi)."""
+def screen_offers(outcomes: list, queue: list[Job], cfg: dict, http: Http, seen_urls: set,
+                  allow_ai: bool = True, save: bool = True) -> tuple[list[Job], list[Job]]:
+    """Second tri des offres pas encore envoyées, celles reportées d'abord. Retire de chaque
+    `relevant` (entreprises et sites d'emploi) les écartées et les reportées. Retourne
+    (offres reportées un soir précédent et maintenant retenues, nouvelle file d'attente)."""
     if not screen.enabled(cfg):
-        return
-    new = [j for out in outcomes for j in out.relevant if j.url not in seen_urls]
-    rejected = screen.screen(new, cfg, lambda j: details.description(j, http), allow_ai, save)
-    logging.info(f"Second tri : {len(new)} offre(s) examinée(s), {len(rejected)} écartée(s)")
+        return [j for j in queue if j.url not in seen_urls], []
+    waiting = {j.url: j for j in queue if j.url not in seen_urls}
+    candidates = dict(waiting)
     for out in outcomes:
-        out.relevant = [j for j in out.relevant if j.url not in rejected]
+        for j in out.relevant:
+            if j.url not in seen_urls:
+                if j.url in waiting:
+                    j.extra.update(waiting[j.url].extra)
+                candidates[j.url] = j
+    try:
+        rejected, deferred = screen.screen(list(candidates.values()), cfg,
+                                           lambda j: details.description(j, http), allow_ai, save)
+    except Exception:                       # rien n'est envoyé sans avoir été trié, rien n'est perdu
+        logging.exception("second tri interrompu : offres reportées")
+        rejected, deferred = set(), set(candidates)
+    logging.info(f"Second tri : {len(candidates)} offre(s) examinée(s), {len(rejected)} écartée(s), "
+                 f"{len(deferred)} reportée(s)")
+    tonight = set()
+    for out in outcomes:
+        out.relevant = [j for j in out.relevant if j.url not in rejected | deferred]
+        tonight.update(j.url for j in out.relevant)
+    late = [j for url, j in candidates.items() if url in waiting and url not in tonight | rejected | deferred]
+    return late, [j for url, j in candidates.items() if url in deferred]
 
 
 def remove_company(ref: str) -> dict | None:

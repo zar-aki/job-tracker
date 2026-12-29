@@ -12,7 +12,7 @@ from collect.ats.jsonld import JsonLd
 from core.models import Job
 from match.matcher import norm
 
-LIMIT = 8000
+LIMIT = 60000            # texte entier : une condition rédhibitoire est souvent tout en bas
 _WORKDAY = re.compile(r"https://([\w-]+)\.(wd\d+)\.myworkdayjobs\.com/(?:[a-z]{2}-[A-Z]{2}/)?([^/]+)(/job/[^?#]+)")
 # Description dans le JSON embarqué d'une page rendue en JavaScript (Phenom…)
 _EMBEDDED = re.compile(r'"(?:jobDescription|description)"\s*:\s*("(?:[^"\\]|\\.){300,}")')

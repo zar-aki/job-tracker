@@ -21,6 +21,7 @@ from collect.ats import Http
 from collect.tracker import CheckResult
 from core import DATA_DIR, backup, claude_query, memory
 from core import company_store as store
+from core import review_queue
 from core import leads_store as leads
 from core.config import ConfigError, load_config
 from core.seen_jobs import load_seen
@@ -178,12 +179,14 @@ def main(args):
     companies = companies + [c for c, _ in added]
 
     seen = load_seen(p["repost_days"])
-    try:
-        judged = [outcomes[c["url"]] for c in companies if not outcomes[c["url"]].waiting] + sites
-        service.screen_offers(judged, cfg, http, seen.urls, allow_ai, save=not args.dry_run)
-    except Exception as e:                  # le tri ne doit jamais faire perdre les offres
-        logging.exception("second tri interrompu")
-        problems.append(f"Tri des offres ({e.__class__.__name__})")
+    for c in companies:
+        for j in outcomes[c["url"]].relevant:
+            j.source = c["name"]
+    judged = [outcomes[c["url"]] for c in companies if not outcomes[c["url"]].waiting] + sites
+    late, queue = service.screen_offers(judged, review_queue.load(), cfg, http, seen.urls, allow_ai,
+                                        save=not args.dry_run)
+    if queue:
+        problems.append(f"{len(queue)} offre(s) en attente de la note de l'IA, reprise(s) au prochain passage")
     mine, from_sites, from_auto = [], [], []
     unreadable = waiting = 0
     for c in companies:
@@ -228,6 +231,11 @@ def main(args):
         logging.info(f"{s.label}: {s.total} offre(s), {len(s.relevant)} pertinente(s), {len(fresh)} nouvelle(s)")
         problems += [f"{s.label} ({e})" for e in s.errors]
 
+    for j in late:                          # reportées un soir précédent, notées ce soir
+        if not seen.known(j):
+            seen.add(j)
+            mine.append(j)
+
     # Toutes les nouvelles offres retenues partent cette nuit : les entreprises de
     # l'utilisateur d'abord, puis ses sites d'emploi, puis celles du bot.
     from_auto.sort(key=lambda j: -j.score)
@@ -269,6 +277,7 @@ def main(args):
         store.mutate(lambda cs: [c.pop("ai_read", None) for c in cs if c["url"] in unsent])
         raise
     seen.save()
+    review_queue.save(queue)              # après l'envoi : rien ne se perd si Telegram est en panne
     backup.save(p["backup_dir"])
 
 
