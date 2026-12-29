@@ -526,6 +526,13 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
   demande de repasser le banc d'essai. Le banc applique ses propres réglages
   `collect` (Workday plafonné à 20 offres, pause de 3 s) par le même mécanisme.
 
+## Déploiement automatique (`.github/workflows/deploy.yml`)
+
+À chaque fusion dans `main`, GitHub lance les tests puis, s'ils passent, se connecte au serveur
+avec une clé SSH limitée au script de déploiement (hors du dépôt). Secrets à définir dans
+*Settings → Secrets and variables → Actions* : `DEPLOY_SSH_KEY` (clé privée), `DEPLOY_HOST`
+(adresse du serveur), `DEPLOY_HOST_KEY` (`ssh-ed25519 AAAA…`, clé publique du serveur).
+
 ## Debug
 
 ```bash
