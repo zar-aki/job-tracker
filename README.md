@@ -441,7 +441,7 @@ dans `collect/ats/registry.py`, et un test dans `tests/test_ats.py`.
 
 ## Banc d'essai (`benchmark/`)
 
-`benchmark/sites.csv` liste ~240 pages carrières réelles (USA, Canada, France ;
+`benchmark/sites.csv` liste 572 pages carrières réelles (USA, Canada, France ;
 grands groupes, ETI, startups ; tous secteurs avec un accent nucléaire/énergie).
 Il sert à mesurer si une modification de la détection ou d'un connecteur
 améliore ou dégrade le bot :
@@ -452,7 +452,6 @@ python3 -m benchmark.run --no-learn       # sans l'apprentissage par navigateur
 python3 -m benchmark.run --only FR        # un pays
 python3 -m benchmark.run --match kinec    # quelques sites
 python3 -m benchmark.run --save-baseline  # la passe courante devient la référence
-python3 -m benchmark.run --set sites_new  # 2e jeu (144 entreprises jamais vues pendant le réglage)
 ```
 
 Chaque site reçoit un résultat : `api` (succès : offres récupérées sans IA),
@@ -461,14 +460,9 @@ Chaque site reçoit un résultat : `api` (succès : offres récupérées sans IA
 par pays/taille/ATS, et surtout **les connecteurs manquants** : les ATS connus
 mais non gérés dont la signature apparaît dans les pages non reconnues.
 
-- `benchmark/baseline.json` + `benchmark/REPORT.md` : référence versionnée.
-- `benchmark/sites_new.csv` : jeu d'élargissement (63 US, 40 CA, 46 FR → 144 après nettoyage), mesuré à part
-  (`baseline_sites_new.json`, `REPORT_sites_new.md`) pour ne pas mélanger avec la référence. Premier passage : 73/130 = 56 % ; après Cornerstone, Rippling, Jobvite et la pagination HTML : 81/130 = 62 %
-  — c'est le vrai taux « hors échantillon », le jeu principal ayant servi à régler les détecteurs.
-  Dernière référence : **187/236 = 79 %** des sites avec offres récupérées sans
-  IA (93 au départ). Les 34 sites « blocked » refusent les robots et ne sont
-  jamais contournés ; Workday (Cloudflare) lance par moments un défi à toute
-  l'IP du serveur de test — 8 des 12 tenants ont répondu lors de cette passe.
+- `benchmark/baseline.json` + `benchmark/REPORT.md` : référence versionnée. `REPORT.md` date de la
+  dernière passe enregistrée et ne couvre pas toute la liste : les 192 entreprises ajoutées
+  ensuite (santé, matériaux, chimie ; taille « ? ») n'ont pas encore de référence.
 - Méthode : modifier le code → `python3 -m benchmark.run` → lire « Améliorations /
   Régressions » → si le gain est réel, `--save-baseline` et commit.
 - Le réseau varie (anti-bot, limites de débit, IP du serveur) : un site isolé

@@ -1,6 +1,6 @@
 """Catalogue gratuit : entreprises dont les offres ont déjà été lues sans IA.
 
-C'est le résultat du banc d'essai (`benchmark/baseline*.json`, tenu à jour par
+C'est le résultat du banc d'essai (`benchmark/baseline.json`, tenu à jour par
 `benchmark/run.py`) : environ 270 entreprises de France, du Canada et des États-Unis."""
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import os
 from core import ROOT
 from core.countries import country_code
 
-FILES = ("baseline.json", "baseline_sites_new.json")
+FILES = ("baseline.json",)
 
 
 def catalog(countries: list[str]) -> list[dict]:
