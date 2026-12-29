@@ -29,8 +29,10 @@ def enabled(cfg: dict) -> bool:
 
 
 def _mentions(text: str, terms: list[str]) -> bool:
-    plain = norm(text)
-    return any(contains(plain, t) for t in terms if t.strip())
+    def flat(s: str) -> str:            # « U.S. » et « US » sont le même mot
+        return norm(s).replace(" u s ", " us ")
+    plain = flat(text)
+    return any(contains(plain, flat(t)) for t in terms if t.strip())
 
 
 def profile_text(cfg: dict) -> str:
