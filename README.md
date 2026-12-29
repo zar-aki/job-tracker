@@ -28,7 +28,8 @@ benchmark/     banc d'essai ; tests/ : tests unitaires sans réseau
 ```
 
 Dépendances autorisées : `core` ← tous ; `discovery`, `collect`, `match` ←
-`pipeline` ; `telegram_bot` → `pipeline` (jamais directement `collect`).
+`pipeline` ; `telegram_bot` → `pipeline` (jamais directement `collect`). Seule exception :
+`discovery` emprunte à `collect/ats/` la comparaison des noms et le contrôle des adresses.
 
 ## Installation
 
@@ -174,10 +175,10 @@ et 700 Mo de pages (moins une fois compressées) sur le catalogue entier (247 en
 
 `pipeline.max_workers` arbitre entre mémoire et durée. Toutes les entreprises sont lues dans tous les cas :
 
-| Sites à la fois | Mémoire au plus fort (45 entreprises) | Durée d'une nuit |
+| Sites à la fois | Mémoire au plus fort (catalogue entier) | Durée d'une nuit |
 |---|---|---|
-| 2 (défaut) | 240 Mo | plus longue |
-| 8 (2 Go de mémoire ou plus) | 380 Mo | 7 à 14 minutes (20 la première nuit) |
+| 2 (défaut) | 400 Mo | 20 à 25 minutes (35 la première nuit) |
+| 8 (2 Go de mémoire ou plus) | 410 à 560 Mo | 7 à 14 minutes (20 la première nuit) |
 
 Le navigateur (facultatif, voir « Apprentissage par navigateur ») demande environ 450 Mo de plus pendant
 30 à 120 secondes, une fois par page à apprendre. Si la machine a moins de 1 Go :
