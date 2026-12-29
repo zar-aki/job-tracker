@@ -109,6 +109,9 @@ DEFAULTS: dict = {
         # Second tri sur la description complète (match/screen.py). Vide = désactivé :
         # sinon l'offre doit citer un de ces termes dans son titre ou sa description.
         "domain_keywords": [],
+        # Expressions qui écartent une offre si son titre OU sa description les cite
+        # (conditions rédhibitoires : nationalité, habilitation…).
+        "exclude_phrases": [],
         # Note de chaque offre par l'IA, par rapport à `profile` (texte libre ; vide :
         # composé depuis les réglages). Sous `min_score` (0-100), l'offre est écartée.
         "ai_review": {"enabled": False, "profile": "", "min_score": 60, "budget_usd": 0.50, "batch_size": 8},   # offre sans lieu : gardée (true) ou écartée

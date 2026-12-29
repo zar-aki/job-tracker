@@ -33,6 +33,12 @@ class ScreenTest(unittest.TestCase):
         rejected = screen.screen(self.jobs(), cfg(), lambda j: self.texts[j.url])
         self.assertEqual(rejected, {"u/2"})
 
+    def test_excluded_phrase_in_description(self):
+        c = build({"match": {"exclude_phrases": ["must be a us citizen", "security clearance"]}})
+        texts = {"u/1": "Applicants must be a U.S. Citizen.", "u/2": "Active Security Clearance needed.",
+                 "u/3": "Must be authorized to work in the US. We do not discriminate on citizenship status."}
+        self.assertEqual(screen.screen(self.jobs(), c, lambda j: texts[j.url]), {"u/1", "u/2"})
+
     def test_unreadable_description_is_kept(self):
         jobs = self.jobs()
         self.assertEqual(screen.screen(jobs, cfg(), lambda j: ""), set())

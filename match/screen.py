@@ -24,7 +24,8 @@ CACHE_DAYS = 90
 
 
 def enabled(cfg: dict) -> bool:
-    return bool(cfg["match"]["domain_keywords"] or cfg["match"]["ai_review"]["enabled"])
+    m = cfg["match"]
+    return bool(m["domain_keywords"] or m["exclude_phrases"] or m["ai_review"]["enabled"])
 
 
 def _mentions(text: str, terms: list[str]) -> bool:
@@ -81,7 +82,7 @@ def screen(jobs: list[Job], cfg: dict, describe: Callable[[Job], str], allow_ai:
     m, review = cfg["match"], cfg["match"]["ai_review"]
     domain, use_ai = m["domain_keywords"], review["enabled"] and allow_ai
     profile = profile_text(cfg)
-    key = hashlib.sha256(profile.encode()).hexdigest()[:12]
+    key = hashlib.sha256(json.dumps([profile, m["exclude_phrases"]]).encode()).hexdigest()[:12]
     cache = _load()
     rejected: set[str] = set()
     todo: list[tuple[Job, str]] = []
@@ -98,7 +99,10 @@ def screen(jobs: list[Job], cfg: dict, describe: Callable[[Job], str], allow_ai:
             apply(job, known["score"], known["reason"])
             continue
         text = describe(job)
-        if domain and text and not _mentions(job.title, domain) and not _mentions(text, domain):
+        if _mentions(f"{job.title} . {text}", m["exclude_phrases"]):
+            rejected.add(job.url)
+            logging.info(f"Écartée, condition rédhibitoire : {job.title}")
+        elif domain and text and not _mentions(job.title, domain) and not _mentions(text, domain):
             rejected.add(job.url)
             logging.info(f"Écartée, hors domaine : {job.title}")
         elif use_ai and text:

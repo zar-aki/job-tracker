@@ -167,7 +167,8 @@ pas savoir si l'une a été retirée : l'offre identique n'est alors renvoyée q
 ### Second tri (`match/screen.py`, facultatif)
 
 Les offres retenues et jamais envoyées sont relues en entier. `match.domain_keywords` exige un
-terme du domaine (titre ou description) ; `match.ai_review` fait noter l'offre par l'IA par
+terme du domaine (titre ou description) ; `match.exclude_phrases` écarte celles dont le titre
+ou la description cite une condition rédhibitoire (nationalité, habilitation) ; `match.ai_review` fait noter l'offre par l'IA par
 rapport au profil, sans aucun outil, et affiche la raison sous l'offre. Une offre impossible à
 juger (description illisible, IA indisponible, budget épuisé) est envoyée. Les notes sont gardées
 dans `data/ai_reviews.json` : une offre n'est payée qu'une fois, tant que le profil ne change pas.

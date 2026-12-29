@@ -104,6 +104,7 @@ match:                           # 3. adéquation avec le profil
   strictness: 0.6
   # Second tri, sur la description complète des offres retenues ci-dessus :
   domain_keywords: []            # ex. ["polymer", "biomaterial"] : au moins un terme exigé
+  exclude_phrases: []            # titre ou description, ex. ["must be a us citizen"]
   ai_review:                     # note de chaque offre par l'IA (consomme du quota)
     enabled: false
     profile: ""                  # décris le profil : diplôme, spécialité, postes refusés…
