@@ -25,7 +25,7 @@ CFG = build({
 
 class Matcher(unittest.TestCase):
     def test_r_and_d_is_one_word(self):
-        score = lambda title: matcher.keyword_score(Job(title, "u"), ["R&D"])
+        score = lambda title: keyword_score(Job(title, "u"), ["R&D"])
         self.assertEqual([score(t) for t in ("R&D Engineer", "Head of R & D", "Registered Nurse - Emergency Department")],
                          [1.0, 1.0, 0.0])
 
