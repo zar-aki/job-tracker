@@ -27,6 +27,7 @@ LOCAL_CONFIG_PATH = os.path.join(ROOT, "config.local.yaml")
 DEFAULTS: dict = {
     # experience_level et languages : seulement pour les pages lues par l'IA
     "profile": {"keywords": [], "exclude_keywords": [], "experience_level": "", "languages": []},
+    # remote_ok : prendre les offres 100 % télétravail ouvertes à l'un des pays (jamais celles des autres)
     "location": {"countries": [], "cities": [], "remote_ok": False},
     "companies": [],
     # Module 1 — découverte : élargissement automatique (pipeline/widen.py) et /discover
@@ -113,6 +114,7 @@ DEFAULTS: dict = {
         # l'identique (titre, lieu) avec un autre lien : nouveau poste, envoyé.
         # Moins longtemps : même offre dont le lien a changé. null = jamais renvoyée.
         "repost_days": 7,
+        "backup_dir": None,            # sauvegarde de chaque nuit ; défaut : data/sauvegardes
         # Budgets IA de chaque nuit, séparés : ce qui reste de l'un ne passe pas à l'autre.
         # Une fois atteint, les appels restants sont reportés au lendemain (protège aussi
         # d'un futur modèle plus cher). 0 = aucune dépense, null = pas de limite.
@@ -160,7 +162,7 @@ _FREE = {"companies", "collect.max_jobs", "collect.network.slow_domains", "disco
 # Réglages où `null` a un sens (« pas de limite », « jamais », « choix automatique »).
 # Partout ailleurs, une valeur laissée vide vaut la valeur par défaut.
 _NULLABLE = {"collect.ai_locate_retries", "pipeline.repost_days", "pipeline.budget_collect_usd",
-             "pipeline.budget_discovery_usd", "ai.claude_bin", "ai.fallback_model", "ai.effort"}
+             "pipeline.budget_discovery_usd", "pipeline.backup_dir", "ai.claude_bin", "ai.fallback_model", "ai.effort"}
 _RANGES = {"match.strictness": (0, 1), "pipeline.max_workers": (1, 32)}
 
 

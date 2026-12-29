@@ -13,11 +13,15 @@ JOB_FIELDS = '{"title": ..., "location": ..., "url": ..., "score": ...}'
 
 def build_prompt(name: str, url: str, cfg: dict) -> str:
     p, loc = cfg["profile"], cfg["location"]
-    zone = " ; ".join(filter(None, [f"lieu dans l'une de ces villes ({', '.join(loc['cities'])})" if loc["cities"] else "",
-                                    "ou télétravail explicite" if loc["cities"] and loc["remote_ok"] else ""]))
+    cities, countries = ", ".join(loc["cities"]), ", ".join(loc["countries"])
+    remote = "télétravail explicite" + (f" ouvert aux habitants de ces pays ({countries})" if countries else "")
+    zone = " ; ou ".join(filter(None, [f"lieu dans l'une de ces villes ({cities})" if cities else
+                                       f"lieu dans l'un de ces pays ({countries})" if countries else "",
+                                       remote if loc["remote_ok"] and (cities or countries) else ""]))
     wanted = [f"mots-clés {', '.join(p['keywords'])}" if p["keywords"] else "tous les métiers",
               f"exclure si le titre contient {', '.join(p['exclude_keywords'])}" if p["exclude_keywords"] else "",
               f"niveau {p['experience_level']}" if p["experience_level"] else "",
+              "exclure les postes entièrement en télétravail" if not loc["remote_ok"] else "",
               f"langues de travail possibles : {', '.join(p['languages'])}" if p["languages"] else ""]
     return (
         f"Utilise WebFetch sur la page carrières de « {name} » : {url} (et ses sous-pages "

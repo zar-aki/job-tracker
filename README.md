@@ -66,6 +66,12 @@ le message ne peut pas partir. Une seule nuit à la fois : un second lancement s
 entreprise qui échoue n'arrête pas les autres. Si la nuit entière s'interrompt, tu reçois
 « ⚠️ Job Alert interrompu » avec la raison.
 
+**Sauvegarde.** Après chaque nuit, les offres déjà envoyées et les listes d'entreprises sont copiées dans
+`data/sauvegardes/` (7 jours gardés). Si un fichier disparaît ou s'abîme, il est remis en place au
+lancement suivant et le message le signale : rien n'est renvoyé. Pour te protéger aussi d'une panne de
+disque, indique un dossier existant sur un autre support avec `pipeline.backup_dir`. Pour repartir de
+zéro volontairement, supprime le dossier `data/` en entier.
+
 Seules les étapes 4 et 5 et le connecteur Indeed utilisent l'IA. Ordre détaillé des tentatives pour
 une entreprise : [`docs/strategie_recuperation.html`](docs/strategie_recuperation.html).
 
@@ -168,7 +174,7 @@ Les réglages par défaut visent une **petite machine** (1 Go de mémoire).
 | Processeur, mémoire | 2 sites d'entreprises consultés à la fois (`pipeline.max_workers`), jusqu'à ce que toutes soient lues ; navigateur et IA l'un après l'autre, jamais en parallèle ; mémoire rendue au système avant de les lancer (`core/memory.py`) |
 | Réseau | une seule requête à la fois par site, avec une pause de 0,3 s (2 s pour Workday) ; abandon après 40 s ; un essai de plus en cas d'erreur (`collect.network`) |
 | Volume lu | nombre de pages et d'offres plafonné par source (`collect.max_jobs`) ; 60 fiches ouvertes au plus par sitemap |
-| Disque | quelques fichiers dans `data/` ; `logs/job_alert.log` n'est pas purgé automatiquement |
+| Disque | quelques fichiers dans `data/`, et leur copie des 7 derniers jours ; `logs/job_alert.log` n'est pas purgé automatiquement |
 
 Le bot attend surtout la réponse des sites : moins d'une minute de calcul par nuit, pour 3 700 requêtes
 et 700 Mo de pages (moins une fois compressées) sur le catalogue entier (247 entreprises), sans IA.
@@ -477,14 +483,25 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
 | `collect.email_alerts` | LinkedIn et Indeed | `imap_host`, `imap_port`, `folder`, `lookback_days`, `max_messages`, `trust_location`, `senders` (expéditeurs lus, par site) |
 | `collect.indeed_connector` | Indeed | `enabled`, `country`, `locations`, `max_searches`, `max_age_days`, `trust_location`, `budget_usd` |
 | `match` | 3. adéquation | `strictness`, `keep_unknown_location` |
-| `pipeline` | orchestration, notification | `max_workers` (sites consultés à la fois), `repost_days` (doublons), `budget_collect_usd` et `budget_discovery_usd` (budgets IA de la nuit, ou du jour avec `--listen`) |
+| `pipeline` | orchestration, notification | `max_workers` (sites consultés à la fois), `repost_days` (doublons), `backup_dir` (sauvegarde), `budget_collect_usd` et `budget_discovery_usd` (budgets IA de la nuit, ou du jour avec `--listen`) |
 | `ai` | appel `claude -p` | `claude_bin`, `timeout_seconds`, `model` / `fallback_model` (alias `haiku` / `sonnet` : dernière version de chaque gamme ; le modèle réel et le coût du run sont affichés dans Telegram), `effort` (`low`, `medium`, `high`) |
 | `.env` | Telegram, alertes e-mail | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `MAIL_USER`, `MAIL_APP_PASSWORD` (secrets, non versionnés) |
 
 - Accents et majuscules sont ignorés : « Montréal » trouve « Montreal, QC ». Un mot exclu vaut pour
   tous les mots qui commencent ainsi : « intern » écarterait « International », écris « internship ».
 - `experience_level` et `languages` ne servent qu'aux pages lues par l'IA.
-- **Télétravail** (`remote_ok`) : un poste hybride n'en est pas un, il doit être dans une de tes villes.
+- **Télétravail** (`location.remote_ok`) : `true` prend les offres 100 % télétravail ouvertes à l'un de
+  tes pays, `false` n'en prend aucune, LinkedIn et Indeed compris. Un poste hybride n'est pas concerné :
+  il doit être dans une de tes villes. Pour la France :
+
+  | Lieu de l'offre en télétravail | Gardée ? |
+  |---|---|
+  | « Remote - France », « Remote - EMEA », « Global » | oui |
+  | « Remote » tout court, ville inconnue du bot | oui, dans le doute |
+  | « Remote - US », « San Francisco », « Americas » | non |
+
+  Pour accepter le télétravail d'un autre pays, ajoute-le à `location.countries`. Sans pays
+  configuré, tout télétravail est accepté.
 - `match.strictness` (0–1) : score = meilleur mot-clé, en fraction de ses mots
   trouvés dans le **titre** (« cloud security engineer » vs « Cloud Security
   Project Manager » = 0,67) ; à défaut 0,6 × cette fraction dans la description.
@@ -523,6 +540,8 @@ python3 -m unittest discover -s . -t .             # tests (sans réseau)
 | `core/company_store.py` | Entreprises suivies (`data/companies.json`, verrou de fichier) |
 | `core/leads_store.py` | Entreprises écartées ou en attente (`data/leads.json`) |
 | `core/seen_jobs.py` | Offres déjà envoyées, doublons (`data/jobs_seen.csv`) |
+| `core/backup.py` | Sauvegarde de chaque nuit, remise en place d'un fichier perdu |
+| `core/countries.py` | Pays cités par le lieu d'une offre |
 | `discovery/catalog.py` | Catalogue gratuit, tiré du banc d'essai |
 | `discovery/ai_search.py` | Recherche web de nouvelles entreprises, par l'IA |
 | `collect/ats/` | Détection d'API et connecteurs ATS |

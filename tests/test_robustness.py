@@ -6,13 +6,13 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 from unittest import mock
 
 import requests
 
 from collect import ai_fallback
-from core import claude_query, company_store as store
+from core import backup, claude_query, company_store as store, seen_jobs
 from core.config import build
 from core.models import Job
 from pipeline import daily, service
@@ -68,6 +68,50 @@ class Night(StoreFixture, unittest.TestCase):
             daily.run()
         self.assertIn("1 nouvelle(s) offre(s)", self.sent[0])
         self.assertIn("LinkedIn, Indeed (erreur inattendue", self.sent[0])
+
+    def test_lost_files_come_back(self):
+        """Offres envoyées perdues ou abîmées : remises en place, rien n'est renvoyé."""
+        self.follow("bon")
+        with mock.patch.object(daily, "Http", side_effect=lambda: FakeHttp(json={BOARD.format("bon"): board("Data Engineer")})):
+            daily.run()
+            self.assertIn("1 nouvelle(s) offre(s)", self.sent[0])
+            for damage in (os.remove, lambda path: open(path, "w").close(), lambda path: open(path, "wb").write(b"\0" * 500)):
+                for path in (seen_jobs.CSV_PATH, store.JSON_PATH):
+                    damage(path)
+                with self.assertLogs(level="WARNING"):
+                    daily.run()
+                self.assertIn("0 nouvelle(s) offre(s)", self.sent[-1])
+                self.assertIn("remis en place : offres déjà envoyées (sauvegarde du", self.sent[-1])
+                self.assertEqual([c["name"] for c in store.load_companies({})], ["bon"])
+            daily.run()
+        self.assertNotIn("remis en place", self.sent[-1])
+
+    def test_backups_rotate_and_skip_a_damaged_one(self):
+        self.follow("bon")
+        folder = os.path.join(store.DATA_DIR, "sauvegardes")
+        for day in range(1, 11):
+            with mock.patch.object(backup, "date", mock.Mock(today=lambda: date(2026, 1, day))):
+                backup.save()
+        os.makedirs(os.path.join(folder, "à moi"))
+        self.assertEqual(sorted(os.listdir(folder))[:-1], [f"2026-01-{d:02}" for d in range(4, 11)])      # 7 derniers jours
+        open(os.path.join(folder, "2026-01-10", "companies.json"), "w").close()
+        os.remove(store.JSON_PATH)
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(backup.restore(), ["entreprises suivies (sauvegarde du 09/01/2026)"])
+
+    def test_backup_folder_unplugged(self):
+        usb = os.path.join(self.d, "usb")
+        self.follow("bon")
+        with mock.patch.dict(CFG["pipeline"], backup_dir=usb), \
+                mock.patch.object(daily, "Http", side_effect=lambda: FakeHttp(json={BOARD.format("bon"): board("Data Engineer")})):
+            with self.assertLogs(level="WARNING"):
+                daily.run()
+            self.assertIn("Sauvegarde impossible", self.sent[0])
+            self.assertFalse(os.path.exists(usb))                # pas créé à la place du disque absent
+            os.mkdir(usb)
+            daily.run()
+        self.assertNotIn("Sauvegarde", self.sent[1])
+        self.assertCountEqual(os.listdir(os.path.join(usb, date.today().isoformat())), ["companies.json", "jobs_seen.csv"])
 
     def test_failure_is_reported(self):
         with mock.patch.object(daily, "main", side_effect=OSError("disque plein")), self.assertLogs(level="ERROR"), \

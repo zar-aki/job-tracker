@@ -149,11 +149,12 @@ def format_usage(usage: dict | None) -> list[str]:
 
 def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict | None = None,
                   sites: list = (), added: list[tuple[str, int, bool]] = (), expired: list[str] = (),
-                  unreadable: int = 0, waiting: int = 0) -> str:
+                  unreadable: int = 0, waiting: int = 0, restored: list[str] = ()) -> str:
     """Message du run quotidien : nouvelles offres, entreprises et sites d'emploi vérifiés,
     entreprises ajoutées par le bot (nom, offres, lue par l'IA ?) ou retirées, problèmes.
     `unreadable` : entreprises ajoutées par le bot et illisibles cette nuit (comptées,
-    pas détaillées) ; `waiting` : entreprises payantes que l'IA relira un autre soir."""
+    pas détaillées) ; `waiting` : entreprises payantes que l'IA relira un autre soir ;
+    `restored` : fichiers perdus, remis en place depuis la sauvegarde."""
     site_labels = {s.label for s in sites}
     now = datetime.now()                     # sans strftime : en anglais sur un serveur sans langue installée
     date_str = f"{DAYS[now.weekday()].capitalize()} {now.day} {MONTHS[now.month - 1]} {now.year}"
@@ -182,6 +183,8 @@ def format_digest(jobs: list, n_companies: int, problems: list[str], usage: dict
                 f", dont {len(hits)} avec une offre pour toi : {_names(hits)}" if hits else ""))
     if expired:
         lines.append("🍂 Retirée(s), payante(s) et sans offre pour toi depuis longtemps : " + escape_md(_names(expired)))
+    if restored:
+        lines.append("🛟 Fichier perdu ou abîmé, remis en place : " + escape_md(", ".join(restored)))
     if problems:
         lines.append("⚠️ À vérifier : " + escape_md("; ".join(problems)))
     lines += format_usage(usage)

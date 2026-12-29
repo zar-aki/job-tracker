@@ -3,15 +3,15 @@ import tempfile
 import unittest
 from unittest import mock
 
+from collect import ai_fallback
 from collect.ats import FetchError, Job
-from collect.tracker import check_company
+from collect.tracker import CheckResult, check_company
 from core import company_store as store
 from core.config import ConfigError, build
 from match import filter_jobs, in_zone, keyword_score, location_ok
 from pipeline import service
 from telegram_bot import commands as telegram_bot
 from tests.fakes import FakeHttp
-from collect.tracker import CheckResult
 
 CFG = build({
     "profile": {"keywords": ["data-engineering", "machine learning"], "exclude_keywords": ["intern", "director"]},
@@ -41,6 +41,50 @@ class Matcher(unittest.TestCase):
         self.assertFalse(location_ok(Job("t", "u", location="Vancouver, BC"), loc))
         self.assertTrue(location_ok(Job("t", "u"), loc))
         self.assertFalse(location_ok(Job("t", "u"), loc, keep_unknown=False))
+
+    def test_remote_reserved_to_another_country(self):
+        """« Remote - US » n'est pas pour toi si tu cherches en France ; dans le doute, l'offre est gardée."""
+        loc = {"countries": ["France"], "cities": ["Paris"], "remote_ok": True}
+        for place, ok in (("Remote", True), ("", True), ("Remote - France", True), ("Remote, Global", True), ("Remote - EMEA", True),
+                          ("Remote - Europe", True), ("Paris, London", True), ("Remote - Lyon", True), ("Remote (UK or France)", True),
+                          ("Remote - Trifouilly", True), ("VAL DE MARNE", True), ("Paris, TX or Remote US", True),
+                          ("Remote - US", False), ("US-Remote", False), ("Remote, United States", False), ("Remote - Americas", False),
+                          ("San Francisco, CA", False), ("Remote - TX", False), ("Plano TX 75024", False), ("Remote - Québec", False),
+                          ("Remote (US), Remote (Canada)", False), ("Berlin", False), ("Remote - U.K.", False)):
+            self.assertEqual(location_ok(Job("t", "u", location=place, remote=True), loc), ok, place)
+        self.assertFalse(location_ok(Job("t", "u", location="Marseille, France"), loc))           # pas en télétravail
+        self.assertTrue(location_ok(Job("t", "u", location="Remote - US"), {**loc, "countries": []}))
+        self.assertTrue(location_ok(Job("t", "u", location="Remote - US"), {**loc, "countries": ["Wakanda"]}))
+        canada = {"countries": ["Canada"], "cities": ["Ottawa"], "remote_ok": True}
+        for place, ok in (("Remote - CA", True), ("Canada - Remote (ON, BC Only)", True), ("Remote US & Canada", True),
+                          ("Remote - North America", True), ("San Francisco, CA, Remote", False), ("Santa Fe, New Mexico, Remote", False)):
+            self.assertEqual(location_ok(Job("t", "u", location=place), canada), ok, place)
+
+    def test_remote_only_offers_can_be_refused(self):
+        cfg = build({"location": {"countries": ["France"], "cities": ["Paris"], "remote_ok": False}})
+        jobs = [Job(t, f"u{i}", location=place, remote=remote, score=1) for i, (t, place, remote) in enumerate((
+            ("bureau", "Paris, France", False), ("hybride", "Paris (Hybrid)", None), ("au choix", "Paris or Remote", None),
+            ("inconnu", "", None), ("distance", "Remote - France", None), ("site", "Paris", True), ("vague", "Remote", None),
+            ("linkedin", "Paris (À distance)", True)))]
+        kept = ["bureau", "hybride", "au choix", "inconnu"]
+        for source in ({}, {"trust_location": True}, {"prefiltered": True}):         # entreprise, LinkedIn / Indeed, IA
+            self.assertEqual([j.title for j in filter_jobs(jobs, cfg, **source)], kept, source)
+        self.assertIn("exclure les postes entièrement en télétravail", ai_fallback.build_prompt("A", "https://a", cfg))
+        cfg["location"]["remote_ok"] = True
+        self.assertEqual(len(filter_jobs(jobs, cfg)), len(jobs))
+        self.assertNotIn("exclure les postes entièrement", ai_fallback.build_prompt("A", "https://a", cfg))
+        self.assertFalse(location_ok(Job("t", "u", location="Remote - France"), {"countries": ["France"], "remote_ok": False}))
+
+    def test_countries_without_any_city(self):
+        loc = {"countries": ["France"], "cities": [], "remote_ok": False}
+        self.assertEqual([location_ok(Job("t", "u", location=p), loc) for p in ("Marseille", "Pau", "Austin, TX")], [True, True, False])
+        self.assertTrue(location_ok(Job("t", "u", location="Austin, TX"), {"countries": [], "cities": []}))
+
+    def test_remote_abroad_read_by_ai(self):
+        cfg = build({"location": {"countries": ["France"], "cities": ["Paris"], "remote_ok": True}})
+        jobs = [Job("t", f"u{i}", location=p, score=0.9) for i, p in enumerate(("Puteaux", "Remote - US", "Remote"))]
+        self.assertEqual([j.location for j in filter_jobs(jobs, cfg, prefiltered=True)], ["Puteaux", "Remote"])
+        self.assertIn("télétravail explicite ouvert aux habitants de ces pays (France)", ai_fallback.build_prompt("A", "https://a", cfg))
 
     def test_accents_do_not_matter(self):
         for city, place in (("Montréal", "Montreal, QC"), ("Montreal", "Montréal, QC"), ("Orléans", "ORLEANS")):

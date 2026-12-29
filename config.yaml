@@ -24,6 +24,9 @@ location:
   cities:
     - "Paris"
     - "Lyon"
+  # Offres 100 % télétravail : true = oui, si elles sont ouvertes à l'un de tes pays
+  # (« Remote - US » est écartée pour la France) ; false = aucune, même rattachée à tes villes.
+  # Un poste hybride n'est pas concerné : il doit être dans une de tes villes.
   remote_ok: true
 
 companies: []
@@ -109,6 +112,9 @@ pipeline:                        # orchestration et notification Telegram
   # l'identique (titre, lieu) avec un autre lien : nouveau poste, envoyé.
   # Moins longtemps : même offre dont le lien a changé, pas renvoyée. null = jamais renvoyée.
   repost_days: 7
+  # Offres envoyées et entreprises sont sauvegardées chaque nuit dans data/sauvegardes (7 jours
+  # gardés). Pour les protéger aussi d'une panne de disque : un dossier sur un autre support.
+  # backup_dir: /media/cle-usb/job-tracker
   # Budgets IA de chaque nuit, séparés : ce qui reste de l'un ne passe pas à l'autre.
   # Une fois atteint, les appels restants sont reportés à la nuit suivante.
   # 0 = aucune dépense, null = pas de limite. Détail : README, « Budgets ».

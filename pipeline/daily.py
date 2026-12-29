@@ -19,7 +19,7 @@ from datetime import datetime
 import collect
 from collect.ats import Http
 from collect.tracker import CheckResult
-from core import DATA_DIR, claude_query, memory
+from core import DATA_DIR, backup, claude_query, memory
 from core import company_store as store
 from core import leads_store as leads
 from core.config import ConfigError, load_config
@@ -82,6 +82,7 @@ def main(args):
     collect.configure(cfg["collect"])
     claude_query.start_run(p["budget_collect_usd"], p["budget_discovery_usd"])
     http = Http()
+    restored = backup.restore(p["backup_dir"])
     store.load_companies(cfg)          # 1er lancement : liste de config.yaml, avant tout /add ou /remove
 
     if args.listen:
@@ -204,6 +205,8 @@ def main(args):
                 unreadable += 1                           # sur des centaines, toujours quelques pannes
             else:
                 problems.append(f"{c['name']} ({res.error})")
+    if backup.problem(p["backup_dir"]):
+        problems.append(backup.problem(p["backup_dir"]))
     if wide_error:
         problems.append(f"Recherche de nouvelles entreprises ({wide_error})")
 
@@ -249,7 +252,7 @@ def main(args):
         leads.remember(c["name"], c["url"], leads.EXPIRED, c.get("ai_locate"))
     digest = format_digest(new_jobs, len(companies) - waiting, problems, usage, sites,
                            [(c["name"], len(out.relevant), out.ai_used) for c, out in added],
-                           [c["name"] for c in expired], unreadable, waiting)
+                           [c["name"] for c in expired], unreadable, waiting, restored)
     try:
         send_telegram(digest)
     except Exception:
@@ -259,6 +262,7 @@ def main(args):
         store.mutate(lambda cs: [c.pop("ai_read", None) for c in cs if c["url"] in unsent])
         raise
     seen.save()
+    backup.save(p["backup_dir"])
 
 
 def run():

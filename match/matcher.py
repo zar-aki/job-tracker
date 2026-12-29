@@ -5,7 +5,7 @@ import re
 import unicodedata
 from typing import Iterable
 
-from core.countries import country_names
+from core.countries import country_names, elsewhere
 from core.models import Job
 
 _NON_ALNUM = re.compile(r"[^\w]+", re.UNICODE)
@@ -59,19 +59,38 @@ def is_excluded(job: Job, exclude_keywords: Iterable[str]) -> bool:
     return any(contains(title, k) for k in exclude_keywords if k.strip())
 
 
-def location_ok(job: Job, location_cfg: dict, keep_unknown: bool = True) -> bool:
-    """Lieu : une des villes configurées dans le texte du lieu, ou télétravail
-    (si remote_ok). Lieu absent → `keep_unknown`."""
+_REMOTE = ("remote", "télétravail", "à distance", "home office", "work from home")
+
+
+def _in_city(job: Job, location_cfg: dict) -> bool:
+    return any(contains(norm(job.location), c) for c in location_cfg.get("cities") or [])
+
+
+def abroad(job: Job, location_cfg: dict) -> bool:
+    """À coup sûr hors de tes pays et de tes villes : « Remote - US » pour une recherche
+    en France. Dans le doute (« Remote », ville inconnue), non."""
+    return not _in_city(job, location_cfg) and elsewhere(job.location, location_cfg.get("countries") or [])
+
+
+def remote_only(job: Job, location_cfg: dict) -> bool:
+    """Poste 100 % télétravail : le site le dit, ou le lieu ne cite aucune de tes villes
+    (« Paris or Remote » se fait aussi à Paris). Un poste hybride n'en est pas un."""
     loc = norm(job.location)
-    remote_ok = location_cfg.get("remote_ok", False)
-    if remote_ok and (job.remote or contains(loc, "remote") or contains(loc, "télétravail")):
-        return True
+    return bool(job.remote) or (any(contains(loc, r) for r in _REMOTE) and not contains(loc, "hybrid")
+                                and not _in_city(job, location_cfg))
+
+
+def location_ok(job: Job, location_cfg: dict, keep_unknown: bool = True) -> bool:
+    """Lieu : une des villes configurées dans le texte du lieu, ou 100 % télétravail
+    ouvert à l'un de tes pays (si `remote_ok` ; sinon, jamais). Aucune ville configurée :
+    tout lieu de tes pays. Lieu absent → `keep_unknown`."""
+    if remote_only(job, location_cfg):
+        return location_cfg.get("remote_ok", False) and not abroad(job, location_cfg)
     if not job.location.strip():
         return keep_unknown
-    cities = location_cfg.get("cities") or []
-    if not cities:  # aucune contrainte de lieu configurée
-        return True
-    return any(contains(loc, c) for c in cities)
+    if not location_cfg.get("cities"):
+        return not abroad(job, location_cfg)
+    return _in_city(job, location_cfg)
 
 
 def title_matches(job: Job, cfg: dict) -> bool:
@@ -88,8 +107,7 @@ def convincing(job: Job, cfg: dict) -> bool:
 
 def in_zone(job: Job, location_cfg: dict) -> bool:
     """Le lieu cite-t-il une ville ou un pays recherché ? Plus strict que
-    `location_ok`, qui accepte aussi un lieu absent et tout télétravail (« Remote -
-    US » pour une recherche en France)."""
+    `location_ok`, qui garde aussi une offre au lieu absent ou imprécis (« Remote »)."""
     loc = norm(job.location)
     cities, countries = location_cfg.get("cities") or [], location_cfg.get("countries") or []
     if not cities and not countries:
@@ -102,15 +120,18 @@ def filter_jobs(jobs: list[Job], cfg: dict, prefiltered: bool = False,
                 trust_location: bool = False) -> list[Job]:
     """Applique exclusions, lieu et pertinence (`match_strictness`) ; renseigne
     `job.score`. `prefiltered=True` (résultats du repli IA, déjà jugés sur
-    mots-clés/lieu par le modèle) : seuls l'exclusion et le seuil de score
-    sont appliqués. `trust_location=True` (LinkedIn, Indeed) : zone déjà choisie
-    dans l'alerte ou la recherche, « Puteaux » n'est pas écarté pour « Paris »."""
+    mots-clés/lieu par le modèle) : seuls l'exclusion, le seuil de score et le pays sont
+    contrôlés. `trust_location=True` (LinkedIn, Indeed) : zone déjà choisie dans
+    l'alerte ou la recherche, « Puteaux » n'est pas écarté pour « Paris ». Dans tous
+    les cas, sans `remote_ok`, aucun poste 100 % télétravail."""
     profile, location, m = cfg["profile"], cfg["location"], cfg["match"]
     strictness = m["strictness"]
     keep_unknown = m["keep_unknown_location"]
     kept = []
     for j in jobs:
         if not j.title or not j.url or is_excluded(j, profile.get("exclude_keywords", [])):
+            continue
+        if prefiltered and abroad(j, location) or not location.get("remote_ok") and remote_only(j, location):
             continue
         if not prefiltered:
             if not trust_location and not location_ok(j, location, keep_unknown):
