@@ -78,7 +78,7 @@ une entreprise : [`docs/strategie_recuperation.html`](docs/strategie_recuperatio
 ### Entreprises gratuites
 
 Toutes lues chaque nuit, sans limite de nombre : celles de ta liste et celles que le bot ajoute
-lui-même, à commencer par un catalogue de 273 entreprises déjà lues sans IA par le banc d'essai.
+lui-même, à commencer par un catalogue de 276 entreprises déjà lues sans IA par le banc d'essai.
 Il les garde même sans offre pour toi ce soir : les surveiller ne coûte rien, et une offre peut
 paraître demain. Une entreprise du catalogue qui n'a pas répondu est réessayée la nuit suivante, sauf
 si son site refuse les robots. Si ses offres ne s'affichent que dans un navigateur (Renault,
@@ -163,6 +163,20 @@ Une nuit où le site est en panne ne compte pas comme une disparition. Quand le 
 liste complète des offres (LinkedIn, Indeed, page lue par l'IA, liste très longue), il ne peut
 pas savoir si l'une a été retirée : l'offre identique n'est alors renvoyée qu'après 60 jours sans avoir
 été vue. Dans le catalogue, 232 entreprises sur 247 donnent leur liste complète.
+
+### Second tri (`match/screen.py`, facultatif)
+
+Le premier tri porte sur le titre (`profile.exclude_keywords` exclut, `profile.keywords` exige)
+et le lieu. Les offres retenues et jamais envoyées sont ensuite relues en entier :
+
+1. **exclusion** : `match.exclude_phrases` écarte celles dont la description cite une condition
+   rédhibitoire (nationalité, habilitation) ; `match.domain_keywords`, facultatif, exige un terme ;
+2. **compatibilité** : `match.ai_review` fait noter l'offre par l'IA par rapport au profil, sans
+   aucun outil, et affiche la raison sous l'offre.
+
+Budget épuisé ou IA indisponible : les offres restantes sont gardées dans
+`data/pending_reviews.json` et notées en premier au passage suivant. Une description illisible
+est envoyée avec la mention « non évaluée ». Une offre n'est notée qu'une fois.
 
 ### Ressources
 
@@ -427,7 +441,7 @@ dans `collect/ats/registry.py`, et un test dans `tests/test_ats.py`.
 
 ## Banc d'essai (`benchmark/`)
 
-`benchmark/sites.csv` liste ~240 pages carrières réelles (USA, Canada, France ;
+`benchmark/sites.csv` liste 572 pages carrières réelles (USA, Canada, France ;
 grands groupes, ETI, startups ; tous secteurs avec un accent nucléaire/énergie).
 Il sert à mesurer si une modification de la détection ou d'un connecteur
 améliore ou dégrade le bot :
@@ -438,7 +452,6 @@ python3 -m benchmark.run --no-learn       # sans l'apprentissage par navigateur
 python3 -m benchmark.run --only FR        # un pays
 python3 -m benchmark.run --match kinec    # quelques sites
 python3 -m benchmark.run --save-baseline  # la passe courante devient la référence
-python3 -m benchmark.run --set sites_new  # 2e jeu (144 entreprises jamais vues pendant le réglage)
 ```
 
 Chaque site reçoit un résultat : `api` (succès : offres récupérées sans IA),
@@ -447,15 +460,9 @@ Chaque site reçoit un résultat : `api` (succès : offres récupérées sans IA
 par pays/taille/ATS, et surtout **les connecteurs manquants** : les ATS connus
 mais non gérés dont la signature apparaît dans les pages non reconnues.
 
-- `benchmark/baseline.json` + `benchmark/REPORT.md` : référence versionnée.
-- `benchmark/sites_new.csv` : jeu d'élargissement (63 US, 40 CA, 46 FR → 144 après nettoyage), mesuré à part
-  (`baseline_sites_new.json`, `REPORT_sites_new.md`) pour ne pas mélanger avec la référence. Premier passage : 73/130 = 56 % ; après Cornerstone, Rippling, Jobvite et la pagination HTML : 81/130 = 62 %
-  (86/132 = 65 % depuis que 5 adresses ont été corrigées à la main : Free, Couche-Tard, Coveo, Wattpad, Delta)
-  — le 62 % est le vrai taux « hors échantillon », le jeu principal ayant servi à régler les détecteurs.
-  Dernière référence : **187/236 = 79 %** des sites avec offres récupérées sans
-  IA (93 au départ). Les 34 sites « blocked » refusent les robots et ne sont
-  jamais contournés ; Workday (Cloudflare) lance par moments un défi à toute
-  l'IP du serveur de test — 8 des 12 tenants ont répondu lors de cette passe.
+- `benchmark/baseline.json` + `benchmark/REPORT.md` : référence versionnée. `REPORT.md` date de la
+  dernière passe enregistrée et ne couvre pas toute la liste : les 192 entreprises ajoutées
+  ensuite (santé, matériaux, chimie ; taille « ? ») n'ont pas encore de référence.
 - Méthode : modifier le code → `python3 -m benchmark.run` → lire « Améliorations /
   Régressions » → si le gain est réel, `--save-baseline` et commit.
 - Le réseau varie (anti-bot, limites de débit, IP du serveur) : un site isolé
@@ -518,6 +525,13 @@ L'ancien format (`settings:` à plat) est encore lu et converti, avec un avertis
   demande de repasser le banc d'essai. Le banc applique ses propres réglages
   `collect` (Workday plafonné à 20 offres, pause de 3 s) par le même mécanisme.
 
+## Déploiement automatique (`.github/workflows/deploy.yml`)
+
+À chaque fusion dans `main`, GitHub lance les tests puis, s'ils passent, se connecte au serveur
+avec une clé SSH limitée au script de déploiement (hors du dépôt). Secrets à définir dans
+*Settings → Secrets and variables → Actions* : `DEPLOY_SSH_KEY` (clé privée), `DEPLOY_HOST`
+(adresse du serveur), `DEPLOY_HOST_KEY` (`ssh-ed25519 AAAA…`, clé publique du serveur).
+
 ## Debug
 
 ```bash
@@ -540,6 +554,7 @@ python3 -m unittest discover -s . -t .             # tests (sans réseau)
 | `core/claude_query.py`, `core/memory.py` | Appel `claude -p`, budgets ; mémoire du processus |
 | `core/company_store.py` | Entreprises suivies (`data/companies.json`, verrou de fichier) |
 | `core/leads_store.py` | Entreprises écartées ou en attente (`data/leads.json`) |
+| `match/screen.py`, `collect/details.py` | Second tri : description complète, domaine, note de l'IA |
 | `core/seen_jobs.py` | Offres déjà envoyées, doublons (`data/jobs_seen.csv`) |
 | `core/backup.py` | Sauvegarde de chaque nuit, remise en place d'un fichier perdu |
 | `core/countries.py` | Pays cités par le lieu d'une offre |

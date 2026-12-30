@@ -15,7 +15,7 @@ import shutil
 from datetime import date
 
 from core import company_store as store
-from core import leads_store, seen_jobs
+from core import leads_store, review_queue, seen_jobs
 
 KEEP = 7
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -25,7 +25,8 @@ def _files() -> dict[str, tuple[str, str]]:
     """Nom de la copie → (fichier d'origine, ce qu'il contient)."""
     return {"jobs_seen.csv": (seen_jobs.CSV_PATH, "offres déjà envoyées"),
             "companies.json": (store.JSON_PATH, "entreprises suivies"),
-            "leads.json": (leads_store._path(), "entreprises écartées")}
+            "leads.json": (leads_store._path(), "entreprises écartées"),
+            "pending_reviews.json": (review_queue.path(), "offres en attente de note")}
 
 
 def _readable(path: str) -> bool:
@@ -36,7 +37,7 @@ def _readable(path: str) -> bool:
                 return {"url", "title"} <= set(csv.DictReader(f).fieldnames or ())
         with open(path) as f:
             data = json.load(f)
-        return any(isinstance(data.get(key), list) for key in ("companies", "leads"))
+        return any(isinstance(data.get(key), list) for key in ("companies", "leads", "pending"))
     except (OSError, ValueError, csv.Error, AttributeError):
         return False
 

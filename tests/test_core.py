@@ -24,6 +24,11 @@ CFG = build({
 
 
 class Matcher(unittest.TestCase):
+    def test_r_and_d_is_one_word(self):
+        score = lambda title: keyword_score(Job(title, "u"), ["R&D"])
+        self.assertEqual([score(t) for t in ("R&D Engineer", "Head of R & D", "Registered Nurse - Emergency Department")],
+                         [1.0, 1.0, 0.0])
+
     def test_keyword_normalisation_and_score(self):
         self.assertEqual(keyword_score(Job("Data Engineering Engineer", "u"), CFG["profile"]["keywords"]), 1.0)
         self.assertEqual(keyword_score(Job("Analyst", "u", description="work on Machine Learning"), CFG["profile"]["keywords"]), 0.6)
@@ -406,7 +411,8 @@ class Discovery(StoreFixture, unittest.TestCase):
 class Config(unittest.TestCase):
     def test_defaults_and_sections(self):
         c = build({"match": {"strictness": 0.8}})
-        self.assertEqual(c["match"], {"strictness": 0.8, "keep_unknown_location": True})
+        self.assertEqual((c["match"]["strictness"], c["match"]["keep_unknown_location"]), (0.8, True))
+        self.assertFalse(c["match"]["ai_review"]["enabled"])      # second tri désactivé par défaut
         self.assertEqual(c["pipeline"]["max_workers"], 2)
         self.assertEqual(c["collect"]["network"]["slow_domains"]["myworkdayjobs.com"], 2.0)
 

@@ -318,8 +318,7 @@ def main():
     ap.add_argument("--match", help="sous-chaîne du nom")
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--set", default="sites",
-                    help="jeu de sites : « sites » (référence) ou « sites_new » (élargissement), "
-                         "soit benchmark/<set>.csv ; chaque jeu a sa propre référence")
+                    help="autre jeu de sites, soit benchmark/<set>.csv, avec sa propre référence")
     ap.add_argument("--no-learn", action="store_true",
                     help="sans l'apprentissage par navigateur (node + playwright)")
     ap.add_argument("--locate", action="store_true",

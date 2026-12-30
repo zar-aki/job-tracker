@@ -1,14 +1,26 @@
 # config.yaml — EXEMPLE neutre. Pour ta recherche, copie-le en config.local.yaml
 # (jamais versionné, lu à la place de ce fichier) et modifie la copie :
 #   cp config.yaml config.local.yaml
-# Aucune modification de code n'est nécessaire.
+# Toutes les valeurs par défaut sont dans core/config.py (DEFAULTS). Une clé inconnue
+# arrête le programme avec un message.
+#
+# COMMENT UNE OFFRE EST FILTRÉE
+#   Étape 1, SANS IA : le TITRE et le LIEU        (gratuit, sur toutes les offres)
+#   Étape 2, sur la DESCRIPTION                   (seulement les offres jamais envoyées)
+#       2a. conditions rédhibitoires (recherche de texte)
+#       2b. compatibilité avec le profil, notée par l'IA
+#   Une offre déjà envoyée n'est jamais réexaminée.
+
+# ════════════════════════════════════════════════════════════════════════════
+# ÉTAPE 1 — SANS IA : titre et lieu
+# ════════════════════════════════════════════════════════════════════════════
 
 profile:
-  keywords:                      # exemples : remplace par ton métier
+  keywords:                      # TITRE : au moins un (exemples : remplace par ton métier)
     - "data engineer"
     - "machine learning engineer"
     - "backend developer"
-  exclude_keywords:              # début de mot : « intern » écarterait aussi « International »
+  exclude_keywords:              # TITRE : aucun. Début de mot : « intern » écarterait « International »
     - "internship"
     - "student"
     - "director"
@@ -18,7 +30,7 @@ profile:
     - "english"
     - "french"
 
-location:
+location:                        # LIEU
   countries:
     - "France"
   cities:
@@ -29,14 +41,36 @@ location:
   # Un poste hybride n'est pas concerné : il doit être dans une de tes villes.
   remote_ok: true
 
+match:
+  # Étape 1 : part des mots d'un mot-clé à trouver dans le titre (0-1).
+  # 1 = phrase exacte ; 0.6 = ~2 mots sur 3, ou description ; 0.65 = titre seulement ; 0 = tout passe.
+  strictness: 0.6
+  keep_unknown_location: true    # offre sans lieu : gardée (true) ou écartée (false)
+
+# ════════════════════════════════════════════════════════════════════════════
+# ÉTAPE 2 — sur la description (suite de la section `match`)
+# ════════════════════════════════════════════════════════════════════════════
+
+  # 2a. Exclusions, sans IA
+  exclude_phrases: []            # titre ou description, ex. ["must be a us citizen"]
+  domain_keywords: []            # facultatif : au moins un de ces termes exigé
+
+  # 2b. Compatibilité, par l'IA
+  ai_review:
+    enabled: false               # consomme du quota
+    profile: ""                  # décris le profil : diplôme, spécialité, postes refusés…
+    min_score: 60                # 0-100 : en dessous, l'offre n'est pas envoyée
+    budget_usd: 0.50             # par nuit ; au-delà, les offres restantes attendent la nuit suivante
+    batch_size: 8                # offres notées par appel
+
 companies: []
 #  - name: "Exemple (Greenhouse)"
 #    url: "https://boards.greenhouse.io/exemple"
 #  - url: "https://careers.exemple.com/jobs"   # nom déduit de l'URL
 
-# ─── Réglages par module ─────────────────────────────────────────────────────
-# Toutes les valeurs par défaut sont dans core/config.py (DEFAULTS) : ne garde ici
-# que ce que tu veux changer. Une clé inconnue arrête le programme avec un message.
+# ════════════════════════════════════════════════════════════════════════════
+# AUTRES RÉGLAGES : entreprises, collecte, envoi, IA
+# ════════════════════════════════════════════════════════════════════════════
 
 discovery:                       # 1. trouver de nouvelles entreprises
   # Élargissement automatique : le bot lit chaque nuit toutes les entreprises gratuites
@@ -94,15 +128,6 @@ collect:                         # 2. récupérer les offres
     # locations: [{where: "Paris", country: "FR"}, {where: "Toronto, ON", country: "CA"}]
   # Plafond d'offres récupérées par ATS (défaut : celui du connecteur), ex. :
   # max_jobs: {workday: 200, phenom: 1000}
-
-match:                           # 3. adéquation avec le profil
-  # Pertinence minimale (0-1). Score d'une offre = meilleur mot-clé, en fraction de ses
-  # mots trouvés dans le TITRE (« cloud security engineer » vs « Cloud Security
-  # Project Manager » = 0.67) ; à défaut, 0.6 × cette fraction dans la description.
-  # 1 = phrase exacte ; 0.6 = ~2 mots sur 3 ou description ; 0 = tout passe
-  # (après filtres lieu et exclusions).
-  strictness: 0.6
-  keep_unknown_location: true    # offre sans lieu : gardée (true) ou écartée (false)
 
 pipeline:                        # orchestration et notification Telegram
   max_workers: 2                 # sites consultés à la fois (1 à 32) : 2 pour une petite machine (1 Go),
