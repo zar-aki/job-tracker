@@ -104,6 +104,9 @@ def locate(name: str, url: Optional[str], cfg: dict, http, queries=None) -> Loca
                 pending = (board, f"API {ats.label(board.ats)} trouvée par l'IA, momentanément indisponible ({e})", u)
             logging.info(f"{name}: adresse proposée par l'IA inutilisable ({u} : {e})")
             continue
+        if ats.is_test_board(jobs):
+            logging.info(f"{name}: tableau de test, fausses offres ({u})")
+            continue
         if jobs:
             loc.board, loc.jobs, loc.error, loc.url = board, jobs, None, u
             return loc

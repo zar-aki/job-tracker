@@ -64,6 +64,7 @@ class Sitemap(unittest.TestCase):
     def test_title_from_url(self):
         self.assertEqual(title_from_url("https://a.com/jobs/senior-machine-developer-12345"), "Senior Machine Developer")
         self.assertEqual(title_from_url("https://a.com/fr/offres-d-emploi/ingenieur-surete_R2231.html"), "Ingenieur Surete")
+        self.assertEqual(title_from_url("https://a.fr/offre/conseiller-paris-h-f-6aeb4be3fa639370165ff06c"), "Conseiller Paris H F")
 
     def test_job_sitemap_first_and_id_only_urls_dropped(self):
         http = self.http()

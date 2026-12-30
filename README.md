@@ -78,7 +78,7 @@ une entreprise : [`docs/strategie_recuperation.html`](docs/strategie_recuperatio
 ### Entreprises gratuites
 
 Toutes lues chaque nuit, sans limite de nombre : celles de ta liste et celles que le bot ajoute
-lui-même, à commencer par un catalogue de 268 entreprises déjà lues sans IA par le banc d'essai.
+lui-même, à commencer par un catalogue de 273 entreprises déjà lues sans IA par le banc d'essai.
 Il les garde même sans offre pour toi ce soir : les surveiller ne coûte rien, et une offre peut
 paraître demain. Une entreprise du catalogue qui n'a pas répondu est réessayée la nuit suivante, sauf
 si son site refuse les robots. Si ses offres ne s'affichent que dans un navigateur (Renault,
@@ -450,7 +450,8 @@ mais non gérés dont la signature apparaît dans les pages non reconnues.
 - `benchmark/baseline.json` + `benchmark/REPORT.md` : référence versionnée.
 - `benchmark/sites_new.csv` : jeu d'élargissement (63 US, 40 CA, 46 FR → 144 après nettoyage), mesuré à part
   (`baseline_sites_new.json`, `REPORT_sites_new.md`) pour ne pas mélanger avec la référence. Premier passage : 73/130 = 56 % ; après Cornerstone, Rippling, Jobvite et la pagination HTML : 81/130 = 62 %
-  — c'est le vrai taux « hors échantillon », le jeu principal ayant servi à régler les détecteurs.
+  (86/132 = 65 % depuis que 5 adresses ont été corrigées à la main : Free, Couche-Tard, Coveo, Wattpad, Delta)
+  — le 62 % est le vrai taux « hors échantillon », le jeu principal ayant servi à régler les détecteurs.
   Dernière référence : **187/236 = 79 %** des sites avec offres récupérées sans
   IA (93 au départ). Les 34 sites « blocked » refusent les robots et ne sont
   jamais contournés ; Workday (Cloudflare) lance par moments un défi à toute

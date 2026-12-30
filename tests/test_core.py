@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from collect import ai_fallback
+from collect import ai_fallback, ats
 from collect.ats import FetchError, Job
 from collect.tracker import CheckResult, check_company
 from core import company_store as store
@@ -273,6 +273,17 @@ class AiLocate(unittest.TestCase):
         self.assertEqual((out.result.status, out.result.board["type"]), ("error", "workday"))
         self.assertIn("momentanément indisponible", out.result.error)
         self.assertTrue(out.result.ai_locate["found"])
+
+    def test_company_test_board_rejected(self):
+        # Coveo : l'IA donne d'abord le tableau d'essai de l'entreprise (fausses offres)
+        fake = "https://boards-api.greenhouse.io/v1/boards/acmedev/jobs"
+        mocks = {"jobs": [{"title": f"Mock Dev Sitecore {i} test EN", "absolute_url": f"u{i}"} for i in range(6)]}
+        urls = ["https://job-boards.greenhouse.io/acmedev", "https://boards.greenhouse.io/acme"]
+        with mock.patch("collect.ai_locate.ask_json", return_value=({"job_board_urls": urls}, 0.04, None)):
+            out = service.evaluate(self.company(), self.cfg(), FakeHttp(text=self.PAGE, json={fake: mocks, GH: GH_JOBS}))
+        self.assertEqual(out.result.board["params"]["token"], "acme")
+        real = [Job(t, t) for t in ("Test Engineer", "Software Engineer in Test", "Test Automation Lead")]
+        self.assertFalse(ats.is_test_board(real))
 
     def test_unusable_url_rejected(self):
         with mock.patch("collect.ai_locate.ask_json",

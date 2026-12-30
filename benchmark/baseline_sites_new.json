@@ -787,13 +787,15 @@
   "name": "Delta Air Lines",
   "country": "US",
   "size": "L",
-  "url": "https://www.delta.com/us/en/careers/overview",
-  "outcome": "unreachable",
-  "ats": null,
-  "jobs": 0,
-  "error": "HTTP 444",
+  "url": "https://delta.avature.net/en_US/careers",
+  "outcome": "api",
+  "ats": "avature",
+  "jobs": 13,
+  "error": null,
   "hints": [],
-  "seconds": 0.5
+  "with_location": 0.0,
+  "sample": "Backend Software Engineer, DevOps",
+  "seconds": 62.7
  },
  {
   "name": "Mayo Clinic",
@@ -1050,13 +1052,15 @@
   "name": "Couche-Tard",
   "country": "CA",
   "size": "L",
-  "url": "https://careers.couche-tard.com/",
-  "outcome": "unreachable",
-  "ats": null,
-  "jobs": 0,
-  "error": "réseau: ProxyError",
+  "url": "https://workwithus.circlek.com/",
+  "outcome": "api",
+  "ats": "phenom",
+  "jobs": 3000,
+  "error": null,
   "hints": [],
-  "seconds": 1.2
+  "with_location": 1.0,
+  "sample": "Deli Team Member",
+  "seconds": 15.5
  },
  {
   "name": "Dollarama",
@@ -1157,14 +1161,15 @@
   "name": "Coveo",
   "country": "CA",
   "size": "M",
-  "url": "https://www.coveo.com/en/company/careers",
-  "outcome": "unsupported",
-  "ats": null,
-  "jobs": 0,
+  "url": "https://job-boards.greenhouse.io/coveoen",
+  "outcome": "api",
+  "ats": "greenhouse",
+  "jobs": 49,
   "error": null,
   "hints": [],
-  "page_bytes": 323166,
-  "seconds": 61.3
+  "with_location": 1.0,
+  "sample": "Architect, Identity and Access Management (IAM)",
+  "seconds": 0.3
  },
  {
   "name": "Nuvei",
@@ -1224,13 +1229,15 @@
   "name": "Wattpad",
   "country": "CA",
   "size": "M",
-  "url": "https://www.wattpad.com/jobs",
-  "outcome": "blocked",
-  "ats": null,
-  "jobs": 0,
-  "error": "HTTP 403",
+  "url": "https://jobs.lever.co/wattpad",
+  "outcome": "api",
+  "ats": "lever",
+  "jobs": 17,
+  "error": null,
   "hints": [],
-  "seconds": 50.3
+  "with_location": 1.0,
+  "sample": "[WEBTOON Productions] Animation Development Coordinator",
+  "seconds": 0.6
  },
  {
   "name": "Benevity",
@@ -1921,13 +1928,14 @@
   "name": "Free",
   "country": "FR",
   "size": "L",
-  "url": "https://free.fr/recrutement/",
-  "outcome": "unsupported",
-  "ats": null,
-  "jobs": 0,
+  "url": "https://recrutement.iliad-free.fr",
+  "outcome": "api",
+  "ats": "sitemap",
+  "jobs": 266,
   "error": null,
   "hints": [],
-  "page_bytes": 0,
-  "seconds": 39.4
+  "with_location": 0.0,
+  "sample": "Conseiller Itinerant Fort De France La Galleria H F",
+  "seconds": 48.9
  }
 ]

@@ -26,7 +26,7 @@ _JOB_PATH = re.compile(
     r"/(jobs?|positions?|postings?|openings?|vacanc(?:y|ies)|requisitions?|opportunit(?:y|ies)|"
     r"offres?(?:-d-emploi)?|offers?|emplois?|postes?|annonces?|careers?/(?:jobs?|openings?|positions?))"
     r"/(?:[^?#]*/)?(?P<slug>[^/?#]*[a-z][^/?#]{4,})/?$", re.I)
-_ID_TAIL = re.compile(r"[-_](?:(?:r|req|jr|job)[-_]?)?\d{3,}$|^\d+[-_]?", re.I)
+_ID_TAIL = re.compile(r"[-_](?:(?:r|req|jr|job)[-_]?)?\d{3,}$|[-_][0-9a-f]{16,}$|^\d+[-_]?", re.I)
 _SITEMAP_HINT = re.compile(r"job|career|offre|emploi|position|vacanc|posting", re.I)
 
 

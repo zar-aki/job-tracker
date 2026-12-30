@@ -291,6 +291,20 @@ def _stale(jobs: list[Job], days: int = 365) -> bool:
     return bool(dates) and max(dates) < datetime.date.today() - datetime.timedelta(days=days)
 
 
+_TEST_TITLE = re.compile(
+    r"\b(?:mock|dummy|do not apply|ne pas postuler|test (?:job|post|posting|requisition|delete)|offre (?:de )?test)\b", re.I)
+
+
+def is_test_board(jobs: list[Job]) -> bool:
+    """Tableau d'essai de l'entreprise, fait surtout de fausses offres (Coveo :
+    « Mock Dev Sitecore 2 test EN »). « Test Engineer » reste une vraie offre."""
+    return bool(jobs) and 2 * sum(bool(_TEST_TITLE.search(j.title)) for j in jobs) > len(jobs)
+
+
+def _dead(jobs: list[Job]) -> bool:
+    return _stale(jobs) or is_test_board(jobs)
+
+
 def _probe(url: str, name: Optional[str], pages: list[str], http: Http) -> Optional[Board]:
     """Essaie le nom de l'entreprise chez chaque ATS. Accepté si les offres
     sont sur les pages lues ; sinon si l'employeur du tableau est bien cette
@@ -304,7 +318,7 @@ def _probe(url: str, name: Optional[str], pages: list[str], http: Http) -> Optio
                 jobs = PROVIDERS[ats_name].fetch(board, http)
             except FetchError:
                 continue
-            if not jobs or _stale(jobs):
+            if not jobs or _dead(jobs):
                 continue
             if (pages and _confirmed(jobs, pages)) or belongs(board, jobs, http, name, url):
                 return board
@@ -322,7 +336,7 @@ def _probe(url: str, name: Optional[str], pages: list[str], http: Http) -> Optio
             jobs = []
         # l'espace {nom}.eightfold.ai est attribué par Eightfold et l'API filtre
         # par domaine : des offres pour {nom}.com suffisent comme preuve
-        if jobs and not _stale(jobs):
+        if jobs and not _dead(jobs):
             return board
     first = token_candidates(url, name)[:1]
     for token in first:
@@ -334,7 +348,7 @@ def _probe(url: str, name: Optional[str], pages: list[str], http: Http) -> Optio
                 except FetchError:
                     continue
                 # variante : un homonyme (« tesla1 », 1 offre) n'a pas la taille d'un grand groupe
-                if jobs and not _stale(jobs) and ((pages and _confirmed(jobs, pages))
+                if jobs and not _dead(jobs) and ((pages and _confirmed(jobs, pages))
                              or (len(jobs) >= 10 and belongs(board, jobs, http, name, url))):
                     return board
     return None
